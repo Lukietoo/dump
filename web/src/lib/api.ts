@@ -13,6 +13,10 @@ export type Photo = {
   signature: number[];
   person: number;
   moment: number;
+  region: number;
+  score: number;
+  width: number;
+  height: number;
   dup_group: number;
   is_best: boolean;
   faces: { box: number[]; score: number; person: number }[];
@@ -23,18 +27,20 @@ export type Layout = {
   version: number;
   photos: Photo[];
   people: { id: number; name: string; cover_photo: string; count: number; center: [number, number] | null }[];
-  uploaders: { name: string; center: [number, number] }[];
-  moments: { id: number; start: string; count: number }[];
+  uploaders: { name: string; center: [number, number]; count: number }[];
+  regions: { id: number; name: string; count: number; center: [number, number] }[];
+  moments: { id: number; start: string; end: string; count: number; name: string | null; center: [number, number] }[];
   stats: Record<string, number>;
 };
 
-export type MosaicPlan = { target: string; rows: number; cols: number; cells: string[] };
+export type MosaicPlan = { target: string; rows: number; cols: number; cells: string[]; colors: string[] };
 
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
   return res.json() as Promise<T>;
 }
 
+export const largeUrl = (dump: string, id: string) => `${API}/dumps/${dump}/large/${id}.jpg`;
 export const thumbUrl = (dump: string, id: string) => `${API}/dumps/${dump}/thumbs/${id}.jpg`;
 
 export const api = {

@@ -36,7 +36,7 @@ const frag = /* glsl */ `
   varying vec2 vUv; varying float vHi; varying vec3 vTint;
   void main() {
     vec4 c = texture2D(uAtlas, vUv);
-    vec3 rgb = mix(c.rgb, c.rgb * 0.55 + vTint * 0.6, uTintAmt);
+    vec3 rgb = mix(c.rgb, c.rgb * 0.45 + vTint * 0.6, uTintAmt);
     float a = uAlpha * (uDim > 0.5 ? mix(0.12, 1.0, vHi) : 1.0);
     gl_FragColor = vec4(rgb, a);
   }`;
@@ -47,6 +47,7 @@ type Props = {
   view: View | "mosaic";
   highlight: Set<string> | null;
   mosaic: MosaicPlan | null;
+  onPick?: (id: string) => void;
 };
 
 type Mesh = THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
@@ -74,7 +75,11 @@ function makeMesh(count: number, atlas: THREE.Texture): Mesh {
   return mesh;
 }
 
-export default function PhotoMap({ dump, layout, view, highlight, mosaic }: Props) {
+export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick }: Props) {
+  const pickRef = useRef(onPick);
+  useEffect(() => {
+    pickRef.current = onPick;
+  }, [onPick]);
   const host = useRef<HTMLDivElement>(null);
   const labelHost = useRef<HTMLDivElement>(null);
   const labels = useRef<Label[]>([]);
@@ -126,7 +131,11 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic }: Prop
 
     // pan + zoom
     let drag: [number, number] | null = null;
-    const down = (e: PointerEvent) => (drag = [e.clientX, e.clientY]);
+    let downAt: [number, number] | null = null;
+    const down = (e: PointerEvent) => {
+      drag = [e.clientX, e.clientY];
+      downAt = [e.clientX, e.clientY];
+    };
     const move = (e: PointerEvent) => {
       if (!drag) return;
       const k = (2.3 / st.zoom) / el.clientHeight;
@@ -134,7 +143,22 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic }: Prop
       drag = [e.clientX, e.clientY];
       applyCamera();
     };
-    const up = () => (drag = null);
+    const up = (e: PointerEvent) => {
+      drag = null;
+      if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4 || !st.photos || !pickRef.current) return;
+      if ((st.photos.material.uniforms.uAlpha.value as number) < 0.5) return;
+      const r = el.getBoundingClientRect();
+      const v = new THREE.Vector3(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1, 0).unproject(camera);
+      const to = st.photos.geometry.getAttribute("aTo");
+      const half = (st.photos.material.uniforms.uSize.value as number) * 0.55;
+      let best = -1, bestD = Infinity;
+      for (let i = 0; i < st.order.length; i++) {
+        const dx = Math.abs(to.getX(i) - v.x), dy = Math.abs(to.getY(i) - v.y);
+        if (dx < half && dy < half && dx + dy < bestD) { best = i; bestD = dx + dy; }
+      }
+      if (best >= 0) pickRef.current(st.order[best]);
+      downAt = null;
+    };
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
       st.zoom = Math.min(12, Math.max(0.5, st.zoom * Math.exp(-e.deltaY * 0.0015)));
@@ -230,7 +254,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic }: Prop
     });
     for (const a of ["aFrom", "aTo", "aSlot", "aDelay", "aHi", "aTint"]) g.getAttribute(a).needsUpdate = true;
     const u = mesh.material.uniforms;
-    u.uSize.value = Math.min(0.12, 0.075 * Math.sqrt(120 / Math.max(n, 1)));
+    u.uSize.value = Math.min(0.17, 0.085 * Math.sqrt(120 / Math.max(n, 1)));
     u.uDim.value = highlight ? 1 : 0;
     u.uTintAmt.value = view === "uploader" ? 0.55 : 0;
     u.uAlpha.value = view === "mosaic" ? 0.0 : 1;
@@ -240,15 +264,20 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic }: Prop
     const box = labelHost.current!;
     box.replaceChildren();
     const place = (c: [number, number]) => ({ x: c[0] * st.aspect * FIT_X, y: c[1] * FIT_Y + 0.02 });
+    const when = (iso: string) => new Date(iso).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" });
     const items: { text: string; c: [number, number] }[] =
       view === "people"
-        ? layout.people.filter((p) => p.center).map((p) => ({ text: `${p.name} · ${p.count}`, c: p.center! }))
+        ? layout.people.filter((p) => p.center).map((p) => ({ text: p.name, c: p.center! }))
         : view === "uploader"
           ? layout.uploaders.map((u) => ({ text: u.name, c: u.center }))
-          : [];
+          : view === "similarity"
+            ? (layout.regions ?? []).map((r) => ({ text: r.name, c: r.center }))
+            : view === "time"
+              ? (layout.moments ?? []).map((m) => ({ text: m.name ? `${m.name} · ${when(m.start)}` : when(m.start), c: m.center }))
+              : [];
     labels.current = items.map(({ text, c }) => {
       const el = document.createElement("div");
-      el.className = "absolute left-0 top-0 rounded-full bg-black/70 px-3 py-1 text-xs font-medium text-white backdrop-blur";
+      el.className = "absolute left-0 top-0 whitespace-nowrap font-serif text-lg italic text-paper [text-shadow:0_1px_8px_rgba(0,0,0,.9)]";
       el.textContent = text; // user-provided names: textContent, never innerHTML
       box.appendChild(el);
       return { el, ...place(c) };
@@ -265,6 +294,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic }: Prop
     const mesh = makeMesh(n, st.atlas);
     const g = mesh.geometry;
     const byId = new Map(layout.photos.map((p) => [p.id, p]));
+    const cell = new THREE.Color();
     const side = (2 * FIT_Y) / mosaic.rows;
     const w0 = -(mosaic.cols * side) / 2, h0 = (mosaic.rows * side) / 2;
     mosaic.cells.forEach((id, i) => {
@@ -275,8 +305,12 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic }: Prop
       g.getAttribute("aSlot").setX(i, st.slots.get(id) ?? 0);
       g.getAttribute("aDelay").setX(i, Math.random());
       g.getAttribute("aHi").setX(i, 1);
+      // pull each tile toward its cell's color so the picture reads even from a small dump
+      cell.set(mosaic.colors?.[i] ?? "#808080");
+      g.getAttribute("aTint").setXYZ(i, cell.r, cell.g, cell.b);
     });
-    for (const a of ["aFrom", "aTo", "aSlot", "aDelay"]) g.getAttribute(a).needsUpdate = true;
+    for (const a of ["aFrom", "aTo", "aSlot", "aDelay", "aTint"]) g.getAttribute(a).needsUpdate = true;
+    mesh.material.uniforms.uTintAmt.value = Math.max(0.3, Math.min(0.7, 0.8 - layout.photos.length / 400));
     mesh.material.uniforms.uSize.value = side * 0.98;
     mesh.material.uniforms.uSpread.value = 0.6;
     st.tiles = mesh;

@@ -30,6 +30,7 @@ def test_upload_sort_and_serve(tmp_path, monkeypatch):
     assert c.get(f"/dumps/{dump}/status").json()["version"] == 2
     pid = lay["photos"][0]["id"]
     assert c.get(f"/dumps/{dump}/thumbs/{pid}.jpg").headers["content-type"] == "image/jpeg"
+    assert c.get(f"/dumps/{dump}/large/{pid}.jpg").status_code == 200
     assert c.post(f"/dumps/{dump}/mosaic/{pid}?cols=8").status_code == 200
     plan = c.get(f"/dumps/{dump}/mosaic/{pid}/plan?cols=8").json()
     assert len(plan["cells"]) == plan["rows"] * plan["cols"] and pid not in plan["cells"]

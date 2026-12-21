@@ -108,3 +108,29 @@ def test_pipeline_end_to_end(tmp_path):
     for x in p:
         assert set(x["pos"]) == set(VIEWS)
         assert all(abs(v) <= 1.0001 for xy in x["pos"].values() for v in xy)
+
+
+def test_cache_skips_known_photos(tmp_path):
+    calls = []
+
+    class Counting(FakeEmbedder):
+        def images(self, imgs):
+            calls.append(len(imgs))
+            return super().images(imgs)
+
+    paths = []
+    for k, rgb in enumerate([(200, 0, 0), (0, 200, 0), (0, 0, 200)]):
+        p = tmp_path / f"c{k}.jpg"
+        solid(rgb).save(p)
+        paths.append(p)
+    cache = tmp_path / "cache"
+    process([PhotoIn(p) for p in paths[:2]], tmp_path / "o1", Counting(), None, cache_dir=cache, log=lambda *_: None)
+    out = process([PhotoIn(p) for p in paths], tmp_path / "o2", Counting(), None, cache_dir=cache, log=lambda *_: None)
+    assert calls == [2, 1]  # second run only embeds the new photo
+    assert out["stats"]["new"] == 1 and len(list((tmp_path / "o2" / "thumbs").iterdir())) == 3
+
+
+def test_declutter_separates_points():
+    pos = layout.declutter(np.zeros((20, 2)), 0.1)
+    d = np.linalg.norm(pos[:, None] - pos[None], axis=-1) + np.eye(20)
+    assert d.min() > 0.05

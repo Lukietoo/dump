@@ -21,19 +21,23 @@ export default function Home() {
   };
 
   return (
-    <main className="grid min-h-screen place-items-center bg-[#0b0b0e] px-6 text-white">
-      <div className="max-w-xl text-center">
-        <h1 className="text-6xl font-semibold tracking-tight">dump<span className="text-[#ff5d73]">.</span></h1>
-        <p className="mt-4 text-lg text-white/60">
-          One link for the whole trip. Everyone drops in their camera roll, and the photos sort themselves by who is in
-          them, when they were taken, what they look like and their colors.
+    <main className="flex min-h-screen flex-col justify-between bg-ink px-8 py-10 text-paper md:px-16">
+      <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted">dump. / shared camera rolls</p>
+      <div className="max-w-3xl">
+        <h1 className="font-serif text-6xl leading-[0.95] md:text-8xl">
+          Everyone&apos;s photos from the trip, <em>already sorted.</em>
+        </h1>
+        <p className="mt-6 max-w-xl text-muted">
+          Send one link. Friends drop in their camera rolls, and the dump arranges itself by who&apos;s in each shot, when
+          it was taken, what it looks like, and its colors.
         </p>
         <button onClick={start} disabled={busy}
-          className="mt-8 rounded-full bg-white px-6 py-3 font-medium text-black disabled:opacity-50">
-          {busy ? "Creating…" : "Start a dump"}
+          className="mt-10 bg-paper px-6 py-3 text-ink transition hover:bg-white disabled:opacity-50">
+          {busy ? "Starting…" : "Start a dump"}
         </button>
-        {err && <p className="mt-4 text-sm text-[#ff5d73]">{err}</p>}
+        {err && <p className="mt-4 text-sm text-[#e0705f]">{err}</p>}
       </div>
+      <p className="text-xs text-muted">Built with CLIP, face clustering, UMAP and three.js.</p>
     </main>
   );
 }

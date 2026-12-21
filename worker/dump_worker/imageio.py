@@ -52,3 +52,10 @@ def save_thumbnail(img: Image.Image, out: str | Path, side: int = 256) -> None:
     """Center-cropped square thumbnail, the tile size the map and mosaic use."""
     thumb = ImageOps.fit(img, (side, side), Image.LANCZOS)
     thumb.save(out, quality=88)
+
+
+def save_large(img: Image.Image, out: str | Path, side: int = 1280) -> None:
+    """Display-size copy for the carousel and lightbox (aspect kept)."""
+    big = img.copy()
+    big.thumbnail((side, side), Image.LANCZOS)
+    big.save(out, quality=86)

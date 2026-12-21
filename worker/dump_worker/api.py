@@ -7,7 +7,8 @@ replace it later without changing these routes.
   POST /dumps/{id}/photos             multipart files[] + uploader; re-sorts in the background
   GET  /dumps/{id}/layout             layout.json (404 until the first run finishes)
   GET  /dumps/{id}/status             {"photos", "processing", "version"}
-  GET  /dumps/{id}/thumbs/{photo}.jpg
+  GET  /dumps/{id}/thumbs/{photo}.jpg   256 px square
+  GET  /dumps/{id}/large/{photo}.jpg    1280 px, for carousel + lightbox
   GET  /dumps/{id}/search?q=...       CLIP text search -> [{"id", "score"}]
   POST /dumps/{id}/mosaic/{photo}     renders and returns a mosaic jpg
 """
@@ -71,7 +72,7 @@ def reprocess(dump_id: str) -> None:
         while _pending.pop(dump_id, False):
             d = DATA / dump_id
             photos = [PhotoIn(p, uploader=p.parent.name) for p in list_images(d / "uploads")]
-            process(photos, d / "out.tmp", embedder(), face_analyzer())
+            process(photos, d / "out.tmp", embedder(), face_analyzer(), cache_dir=d / "cache")
             if (d / "out").exists():
                 _swap(d / "out.tmp", d / "out")
             else:
@@ -142,7 +143,17 @@ def thumb(dump_id: str, photo: str):
     f = dump_dir(dump_id) / "out" / "thumbs" / f"{photo}.jpg"
     if not f.exists():
         raise HTTPException(404)
-    return FileResponse(f, media_type="image/jpeg")
+    return FileResponse(f, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
+@app.get("/dumps/{dump_id}/large/{photo}.jpg")
+def large(dump_id: str, photo: str):
+    if not SAFE.match(photo):
+        raise HTTPException(404)
+    f = dump_dir(dump_id) / "out" / "large" / f"{photo}.jpg"
+    if not f.exists():
+        raise HTTPException(404)
+    return FileResponse(f, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
 @app.get("/dumps/{dump_id}/search")
@@ -169,8 +180,12 @@ def mosaic_plan(dump_id: str, photo: str, cols: int = 40):
     if photo not in thumbs:
         raise HTTPException(404, "no such photo")
     ids = [k for k in thumbs if k != photo] or [photo]
-    plan = plan_mosaic(load_rgb(thumbs[photo]), [load_rgb(thumbs[k]) for k in ids], cols=max(8, min(cols, 96)))
-    return {"target": photo, "rows": int(plan.shape[0]), "cols": int(plan.shape[1]), "cells": [ids[i] for i in plan.ravel()]}
+    target = load_rgb(thumbs[photo])
+    plan = plan_mosaic(target, [load_rgb(thumbs[k]) for k in ids], cols=max(8, min(cols, 96)))
+    rows, ncols = plan.shape
+    cell_rgb = np.asarray(target.resize((ncols, rows))).reshape(-1, 3)
+    return {"target": photo, "rows": int(rows), "cols": int(ncols), "cells": [ids[i] for i in plan.ravel()],
+            "colors": ["#%02x%02x%02x" % tuple(int(v) for v in c) for c in cell_rgb]}
 
 
 @app.post("/dumps/{dump_id}/mosaic/{photo}")

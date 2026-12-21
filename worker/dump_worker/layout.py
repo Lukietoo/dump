@@ -61,7 +61,8 @@ def similarity_layout(emb: np.ndarray, seed: int = 42) -> np.ndarray:
     reducer = umap.UMAP(
         n_neighbors=min(15, n - 1), min_dist=0.25, metric="cosine", random_state=seed, init="random" if n < 20 else "spectral"
     )
-    return normalize(reducer.fit_transform(emb))
+    xy = normalize(reducer.fit_transform(emb))
+    return normalize(declutter(xy, thumb_spacing(n) * 0.9))
 
 
 def island_layout(labels: list, order: list | None = None, spacing: float = 0.045) -> tuple[np.ndarray, dict]:
@@ -93,3 +94,35 @@ def island_layout(labels: list, order: list | None = None, spacing: float = 0.04
     pos *= scale
     centers = {k: [v[0] * scale, v[1] * scale] for k, v in centers.items()}
     return pos, centers
+
+
+def declutter(pos: np.ndarray, min_dist: float, iters: int = 80, seed: int = 0) -> np.ndarray:
+    """Push apart points closer than min_dist (thumbnails shouldn't hide each other), keep the shape."""
+    pos = np.array(pos, np.float64).reshape(-1, 2)
+    n = len(pos)
+    if n < 2:
+        return pos
+    pos += np.random.default_rng(seed).normal(0, min_dist * 0.01, pos.shape)
+    for _ in range(iters):
+        d = pos[:, None, :] - pos[None, :, :]
+        dist = np.maximum(np.linalg.norm(d, axis=-1), 1e-6) + np.eye(n) * 1e3
+        push = np.clip(min_dist - dist, 0, None) / dist
+        if not push.any():
+            break
+        pos += 0.5 * (d * push[..., None]).sum(1)
+    return pos
+
+
+def thumb_spacing(n: int) -> float:
+    """Spacing that lets n thumbnails share the unit square without overlapping much."""
+    return float(np.clip(1.6 / np.sqrt(max(n, 1)), 0.05, 0.24))
+
+
+def region_clusters(xy: np.ndarray, min_size: int | None = None) -> np.ndarray:
+    """Group nearby points on the 2D map into labelled regions (-1 = no region)."""
+    n = len(xy)
+    if n < 8:
+        return np.full(n, -1)
+    from sklearn.cluster import HDBSCAN
+
+    return HDBSCAN(min_cluster_size=min_size or max(4, n // 25)).fit_predict(xy)
