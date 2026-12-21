@@ -157,6 +157,22 @@ def search(dump_id: str, q: str, k: int = 24):
     return [{"id": ids[i], "score": round(s, 4)} for i, s in hits]
 
 
+@app.get("/dumps/{dump_id}/mosaic/{photo}/plan")
+def mosaic_plan(dump_id: str, photo: str, cols: int = 40):
+    """Which photo goes in each mosaic cell, so the frontend can fly tiles into place."""
+    from .mosaic import plan_mosaic
+
+    if not SAFE.match(photo):
+        raise HTTPException(404)
+    out = dump_dir(dump_id) / "out"
+    thumbs = {p.stem: p for p in (out / "thumbs").glob("*.jpg")}
+    if photo not in thumbs:
+        raise HTTPException(404, "no such photo")
+    ids = [k for k in thumbs if k != photo] or [photo]
+    plan = plan_mosaic(load_rgb(thumbs[photo]), [load_rgb(thumbs[k]) for k in ids], cols=max(8, min(cols, 96)))
+    return {"target": photo, "rows": int(plan.shape[0]), "cols": int(plan.shape[1]), "cells": [ids[i] for i in plan.ravel()]}
+
+
 @app.post("/dumps/{dump_id}/mosaic/{photo}")
 def make_mosaic(dump_id: str, photo: str, cols: int = 48):
     from .mosaic import plan_mosaic, render_mosaic
