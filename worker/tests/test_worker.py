@@ -41,7 +41,7 @@ def test_moments_split_on_gap():
     times = [t0, t0 + timedelta(minutes=10), t0 + timedelta(hours=3), t0 + timedelta(hours=3, minutes=5)]
     assert timeline.moments(times) == [0, 0, 1, 1]
     pos = timeline.time_layout(times, [0, 0, 1, 1])
-    assert pos[2, 0] > pos[0, 0]  # later moment sits to the right
+    assert pos[2, 1] < pos[0, 1]  # later moment is a lower band
 
 
 def test_dominant_and_signature_color():
@@ -53,11 +53,14 @@ def test_dominant_and_signature_color():
     assert sig[0] > 180 and sig[1] < 80  # the red wins over the bigger grey
 
 
-def test_color_layout_spreads_points():
-    pos = color.color_layout([[255, 0, 0]] * 10, min_dist=0.06)
-    d = np.linalg.norm(pos[:, None] - pos[None], axis=-1) + np.eye(10)
-    assert d.min() > 0.02
-    assert np.abs(pos).max() <= 1
+def test_color_layout_is_a_sorted_grid():
+    cols = [[250, 20, 20], [20, 20, 250], [128, 128, 128], [20, 250, 20], [250, 20, 20]]
+    pos = color.color_layout(cols)
+    d = np.linalg.norm(pos[:, None] - pos[None], axis=-1) + np.eye(5)
+    assert d.min() > 0.1 and np.abs(pos).max() <= 1
+    # reading order: the grey comes last
+    order = sorted(range(5), key=lambda i: (-pos[i, 1], pos[i, 0]))
+    assert order[-1] == 2
 
 
 def test_island_layout_groups_labels():

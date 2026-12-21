@@ -45,17 +45,24 @@ def wheel_position(rgb: list[int]) -> tuple[float, float]:
     return r * math.cos(a), r * math.sin(a)
 
 
-def color_layout(sig_colors: list[list[int]], min_dist: float = 0.06, iters: int = 60) -> np.ndarray:
-    """Wheel positions, then a few passes of pairwise repulsion so thumbnails don't stack."""
-    pos = np.array([wheel_position(c) for c in sig_colors], np.float64).reshape(-1, 2)
-    n = len(pos)
-    # same color -> same spot; a tiny seeded jitter gives repulsion a direction to push
-    pos += np.random.default_rng(0).normal(0, 1e-3, pos.shape)
-    for _ in range(iters if n > 1 else 0):
-        d = pos[:, None, :] - pos[None, :, :]
-        dist = np.maximum(np.linalg.norm(d, axis=-1), 1e-6) + np.eye(n)
-        push = np.clip(min_dist - dist, 0, None) / dist
-        np.fill_diagonal(push, 0)
-        pos += 0.5 * (d * push[..., None]).sum(1)
-    span = np.abs(pos).max() if n else 1.0
-    return pos / max(span, 1.0) * 0.95
+def color_layout(sig_colors: list[list[int]]) -> np.ndarray:
+    """A sorted swatch grid: hue runs through the grid in reading order, greys collect at the end,
+    so the whole dump reads as one gradient."""
+    n = len(sig_colors)
+    pos = np.zeros((n, 2))
+    if n == 0:
+        return pos
+    keys = []
+    for rgb in sig_colors:
+        h, s_, v = colorsys.rgb_to_hsv(*(x / 255 for x in rgb))
+        grey = s_ < 0.18 or v < 0.15
+        # rotate the hue circle so the seam sits in magenta, a rare photo color
+        keys.append((1 if grey else 0, v if grey else (h + 0.08) % 1.0, -v))
+    order = sorted(range(n), key=lambda i: keys[i])
+    cols = int(np.ceil(np.sqrt(n * 1.6)))
+    for rank, i in enumerate(order):
+        r, c = divmod(rank, cols)
+        pos[i] = (c, -r)
+    pos -= (pos.max(0) + pos.min(0)) / 2
+    span = np.abs(pos).max() or 1.0
+    return pos / span * 0.95

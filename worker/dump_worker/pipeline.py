@@ -153,15 +153,16 @@ def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=
         from .labels import Tagger
 
         tagger = Tagger(embedder)
-    region_ids = layout.region_clusters(pos["similarity"])
+    region_ids = layout.region_clusters(emb)
     regions, used = [], set()
     for rid in sorted(set(region_ids.tolist()) - {-1}, key=lambda r: -int((region_ids == r).sum())):
         idx = np.where(region_ids == rid)[0]
         name = tagger.name(emb[idx], exclude=used) if tagger else f"group {rid + 1}"
         used.add(name)
         pts = pos["similarity"][idx]
-        regions.append({"id": int(rid), "name": name, "count": int(len(idx)),
-                        "center": [float(pts[:, 0].mean()), float(pts[:, 1].max()) + 0.06]})
+        # label at the region's densest point (median), not its mean, which can fall in a gap
+        cx, cy = np.median(pts, axis=0)
+        regions.append({"id": int(rid), "name": name, "count": int(len(idx)), "center": [float(cx), float(cy)]})
     moments_out = []
     for m in sorted(set(moment_ids)):
         idx = [i for i in range(len(records)) if moment_ids[i] == m]
@@ -169,7 +170,8 @@ def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=
         moments_out.append({
             "id": m, "start": min(times[i] for i in idx).isoformat(), "end": max(times[i] for i in idx).isoformat(),
             "count": len(idx), "name": tagger.name(emb[idx]) if tagger else None,
-            "center": [float(pts[:, 0].mean()), float(pts[:, 1].max()) + 0.08],
+            # label sits left of the band's first row
+            "center": [float(pts[:, 0].min()), float(pts[:, 1].max())], "anchor": "right",
         })
 
     people = []

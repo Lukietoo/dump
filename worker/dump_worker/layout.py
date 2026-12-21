@@ -118,11 +118,13 @@ def thumb_spacing(n: int) -> float:
     return float(np.clip(1.6 / np.sqrt(max(n, 1)), 0.05, 0.24))
 
 
-def region_clusters(xy: np.ndarray, min_size: int | None = None) -> np.ndarray:
-    """Group nearby points on the 2D map into labelled regions (-1 = no region)."""
-    n = len(xy)
+def region_clusters(emb: np.ndarray, k: int | None = None) -> np.ndarray:
+    """Group photos into look-alike regions for labelling. K-means on the CLIP vectors themselves:
+    the 2D map is decluttered, so density there no longer marks where one scene ends."""
+    n = len(emb)
     if n < 8:
         return np.full(n, -1)
-    from sklearn.cluster import HDBSCAN
+    from sklearn.cluster import KMeans
 
-    return HDBSCAN(min_cluster_size=min_size or max(4, n // 25)).fit_predict(xy)
+    k = k or int(np.clip(round(np.sqrt(n / 3)), 2, 12))
+    return KMeans(n_clusters=k, n_init=4, random_state=0).fit_predict(emb)

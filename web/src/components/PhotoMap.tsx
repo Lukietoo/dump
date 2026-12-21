@@ -75,6 +75,18 @@ function makeMesh(count: number, atlas: THREE.Texture): Mesh {
   return mesh;
 }
 
+/** Median distance to the nearest neighbour: the cell size of a grid layout. */
+function nearestSpacing(pts: [number, number][]): number {
+  if (pts.length < 2) return 0.2;
+  const nn = pts.map((a, i) => {
+    let best = Infinity;
+    for (let j = 0; j < pts.length; j++) if (j !== i) best = Math.min(best, Math.hypot(a[0] - pts[j][0], a[1] - pts[j][1]));
+    return best;
+  });
+  nn.sort((x, y) => x - y);
+  return nn[Math.floor(nn.length / 2)];
+}
+
 export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick }: Props) {
   const pickRef = useRef(onPick);
   useEffect(() => {
@@ -179,7 +191,8 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
       const w = el.clientWidth, h = el.clientHeight, v = new THREE.Vector3();
       for (const l of labels.current) {
         v.set(l.x, l.y, 0).project(camera);
-        l.el.style.transform = `translate(${((v.x + 1) / 2) * w}px, ${((1 - v.y) / 2) * h}px) translate(-50%, -50%)`;
+        const shift = l.el.dataset.anchor === "right" ? "translate(calc(-100% - 14px), -20%)" : "translate(-50%, -50%)";
+        l.el.style.transform = `translate(${((v.x + 1) / 2) * w}px, ${((1 - v.y) / 2) * h}px) ${shift}`;
         l.el.style.opacity = String(Math.max(0, (t - 0.6) / 0.4));
       }
       raf = requestAnimationFrame(loop);
@@ -240,21 +253,27 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     const key: View = view === "mosaic" ? "similarity" : view;
     const uploaders = layout.uploaders.map((u) => u.name);
     const tint = new THREE.Color();
+    // grids (time, color) keep square cells, so scale both axes alike; free-form maps use the width
+    const grid = key === "time" || key === "color";
+    const maxY = Math.max(1e-3, ...photos.map((p) => Math.abs(p.pos[key][1])));
+    const sx = grid ? Math.min(st.aspect * FIT_X, FIT_Y / maxY) : st.aspect * FIT_X;
+    const sy = grid ? sx : FIT_Y;
+    const world = photos.map((p) => [p.pos[key][0] * sx, p.pos[key][1] * sy] as [number, number]);
     photos.forEach((p, i) => {
-      const to = p.pos[key];
+      const to = world[i];
       const from = nowPos.get(p.id) ?? [0, 0]; // brand-new photos burst out of the middle
       g.getAttribute("aFrom").setXY(i, from[0], from[1]);
-      g.getAttribute("aTo").setXY(i, to[0] * st.aspect * FIT_X, to[1] * FIT_Y);
+      g.getAttribute("aTo").setXY(i, to[0], to[1]);
       g.getAttribute("aSlot").setX(i, st.slots.get(p.id) ?? 0);
-      // stagger left to right along the destination so motion reads as a sweep
-      g.getAttribute("aDelay").setX(i, (to[0] + 1) / 2 * 0.7 + Math.random() * 0.3);
+      // stagger along the destination so motion reads as a sweep
+      g.getAttribute("aDelay").setX(i, (p.pos[key][0] + 1) / 2 * 0.7 + Math.random() * 0.3);
       g.getAttribute("aHi").setX(i, highlight ? (highlight.has(p.id) ? 1 : 0) : 1);
       tint.set(UPLOADER_COLORS[Math.max(0, uploaders.indexOf(p.uploader)) % UPLOADER_COLORS.length]);
       g.getAttribute("aTint").setXYZ(i, tint.r, tint.g, tint.b);
     });
     for (const a of ["aFrom", "aTo", "aSlot", "aDelay", "aHi", "aTint"]) g.getAttribute(a).needsUpdate = true;
     const u = mesh.material.uniforms;
-    u.uSize.value = Math.min(0.17, 0.085 * Math.sqrt(120 / Math.max(n, 1)));
+    u.uSize.value = grid ? 0.9 * nearestSpacing(world) : Math.min(0.2, 0.11 * Math.sqrt(120 / Math.max(n, 1)));
     u.uDim.value = highlight ? 1 : 0;
     u.uTintAmt.value = view === "uploader" ? 0.55 : 0;
     u.uAlpha.value = view === "mosaic" ? 0.0 : 1;
@@ -263,9 +282,9 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     // island labels (people / uploader), drawn as DOM so the text stays crisp
     const box = labelHost.current!;
     box.replaceChildren();
-    const place = (c: [number, number]) => ({ x: c[0] * st.aspect * FIT_X, y: c[1] * FIT_Y + 0.02 });
+    const place = (c: [number, number]) => ({ x: c[0] * sx, y: c[1] * sy + 0.02 });
     const when = (iso: string) => new Date(iso).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" });
-    const items: { text: string; c: [number, number] }[] =
+    const items: { text: string; c: [number, number]; right?: boolean }[] =
       view === "people"
         ? layout.people.filter((p) => p.center).map((p) => ({ text: p.name, c: p.center! }))
         : view === "uploader"
@@ -273,10 +292,11 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
           : view === "similarity"
             ? (layout.regions ?? []).map((r) => ({ text: r.name, c: r.center }))
             : view === "time"
-              ? (layout.moments ?? []).map((m) => ({ text: m.name ? `${m.name} · ${when(m.start)}` : when(m.start), c: m.center }))
+              ? (layout.moments ?? []).map((m) => ({ text: m.name ? `${m.name}, ${when(m.start)}` : when(m.start), c: m.center, right: true }))
               : [];
-    labels.current = items.map(({ text, c }) => {
+    labels.current = items.map(({ text, c, right }) => {
       const el = document.createElement("div");
+      if (right) el.dataset.anchor = "right";
       el.className = "absolute left-0 top-0 whitespace-nowrap font-serif text-lg italic text-paper [text-shadow:0_1px_8px_rgba(0,0,0,.9)]";
       el.textContent = text; // user-provided names: textContent, never innerHTML
       box.appendChild(el);
