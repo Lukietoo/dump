@@ -1,0 +1,95 @@
+"""2D layouts for each view. Every layout returns an (n, 2) array in roughly [-1, 1]."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+GOLDEN_ANGLE = math.pi * (3 - math.sqrt(5))
+
+
+def normalize(xy: np.ndarray, margin: float = 0.05) -> np.ndarray:
+    """Center and scale points into [-1+margin, 1-margin], keeping aspect ratio."""
+    xy = np.asarray(xy, np.float64)
+    if len(xy) == 0:
+        return xy.reshape(0, 2)
+    xy = xy - (xy.max(0) + xy.min(0)) / 2
+    span = np.abs(xy).max()
+    if span < 1e-9:
+        return np.zeros_like(xy)
+    return xy / span * (1 - margin)
+
+
+def spiral(n: int, center=(0.0, 0.0), spacing: float = 0.05) -> np.ndarray:
+    """Phyllotaxis spiral: n evenly packed points around a center (sunflower layout)."""
+    i = np.arange(n)
+    r = spacing * np.sqrt(i + 0.5)
+    a = i * GOLDEN_ANGLE
+    return np.stack([center[0] + r * np.cos(a), center[1] + r * np.sin(a)], axis=1)
+
+
+def duplicate_groups(emb: np.ndarray, threshold: float = 0.92) -> np.ndarray:
+    """Union-find over pairs with cosine similarity >= threshold. Returns a group id per photo."""
+    n = len(emb)
+    parent = list(range(n))
+
+    def find(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    if n:
+        sims = emb @ emb.T
+        ii, jj = np.where(np.triu(sims >= threshold, k=1))
+        for a, b in zip(ii, jj):
+            ra, rb = find(int(a)), find(int(b))
+            if ra != rb:
+                parent[rb] = ra
+    roots = [find(i) for i in range(n)]
+    remap = {r: k for k, r in enumerate(dict.fromkeys(roots))}
+    return np.array([remap[r] for r in roots], dtype=int)
+
+
+def similarity_layout(emb: np.ndarray, seed: int = 42) -> np.ndarray:
+    """UMAP of CLIP embeddings to 2D (cosine metric). Small sets fall back to a spiral."""
+    n = len(emb)
+    if n < 5:
+        return normalize(spiral(n)) if n > 1 else np.zeros((n, 2))
+    import umap
+
+    reducer = umap.UMAP(
+        n_neighbors=min(15, n - 1), min_dist=0.25, metric="cosine", random_state=seed, init="random" if n < 20 else "spectral"
+    )
+    return normalize(reducer.fit_transform(emb))
+
+
+def island_layout(labels: list, order: list | None = None, spacing: float = 0.045) -> tuple[np.ndarray, dict]:
+    """One spiral island per label, islands placed on a ring by size (largest first).
+
+    Returns positions and {label: [cx, cy]} island centers so the frontend can place a chip.
+    """
+    labels = list(labels)
+    n = len(labels)
+    counts: dict = {}
+    for lab in labels:
+        counts[lab] = counts.get(lab, 0) + 1
+    keys = order or sorted(counts, key=lambda k: (-counts[k], str(k)))
+    pos = np.zeros((n, 2))
+    centers: dict = {}
+    if not keys:
+        return pos, centers
+    if len(keys) == 1:
+        ring = [(0.0, 0.0)]
+    else:
+        radius = 1.0
+        ring = [(radius * math.cos(2 * math.pi * k / len(keys) - math.pi / 2), radius * math.sin(2 * math.pi * k / len(keys) - math.pi / 2)) for k in range(len(keys))]
+    for key, c in zip(keys, ring):
+        idx = [i for i, lab in enumerate(labels) if lab == key]
+        pos[idx] = spiral(len(idx), c, spacing)
+        centers[key] = list(c)
+    span = np.abs(pos).max() or 1.0
+    scale = 0.95 / span
+    pos *= scale
+    centers = {k: [v[0] * scale, v[1] * scale] for k, v in centers.items()}
+    return pos, centers
