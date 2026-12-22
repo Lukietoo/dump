@@ -41,6 +41,21 @@ class Tagger:
                 return t
         return self.tags[order[0]]
 
+    def name_groups(self, zs: list[np.ndarray]) -> list[str]:
+        """Give each group a distinct name at once (Hungarian assignment on mean z-scores),
+        so a group named early can't take the tag that fits a later group better."""
+        from scipy.optimize import linear_sum_assignment
+
+        ok = [i for i, t in enumerate(self.tags) if t not in PEOPLE_TAGS]
+        m = np.stack([z.mean(0)[ok] for z in zs])
+        if len(zs) > len(ok):
+            return [self.tags[ok[int(np.argmax(r))]] for r in m]
+        rows, cols = linear_sum_assignment(-m)
+        out = [""] * len(zs)
+        for r, c in zip(rows, cols):
+            out[r] = self.tags[ok[c]]
+        return out
+
     def name(self, emb: np.ndarray, exclude: set[str] | None = None) -> str:
         """Best tag for a set of photo embeddings (their mean direction)."""
         v = emb.mean(0)

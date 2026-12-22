@@ -7,6 +7,8 @@ tweens thumbnails between these positions, so switching views is pure animation.
 """
 from __future__ import annotations
 
+from collections import Counter
+
 import hashlib
 import json
 import time
@@ -29,6 +31,8 @@ class PhotoIn:
     path: Path
     uploader: str = "you"
 
+
+WEAK_TAG_Z = 1.1  # below this, a region's best scene tag is mostly noise (seen: 0.8 vs 1.46+ for real scenes)
 
 def photo_id(path: Path) -> str:
     return hashlib.sha1(path.read_bytes()).hexdigest()[:12]
@@ -184,12 +188,6 @@ def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=
 
     # ---- names: regions and moments, by what each over-indexes on versus the whole dump -------
     z = tagger.zscores(emb) if tagger else None
-    regions, used = [], set()
-    for rid in sorted(set(region_ids.tolist()) - {-1}, key=lambda r: -int((region_ids == r).sum())):
-        idx = np.where(region_ids == rid)[0]
-        name = tagger.name_group(z[idx], exclude=used) if tagger else f"group {rid + 1}"
-        used.add(name)
-        regions.append({"id": int(rid), "name": name, "count": int(len(idx)), "center": region_tops[rid]})
     moments_out = []
     for m in sorted(set(moment_ids)):
         idx = [i for i in range(len(records)) if moment_ids[i] == m]
@@ -201,6 +199,21 @@ def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=
             "center": [float(pts[:, 0].min()), float(pts[:, 1].max())], "anchor": "right",
         })
 
+    rids = sorted(set(region_ids.tolist()) - {-1}, key=lambda r: -int((region_ids == r).sum()))
+    names = tagger.name_groups([z[region_ids == r] for r in rids]) if tagger and rids else [f"group {r + 1}" for r in rids]
+    mom_name = {m["id"]: m["name"] for m in moments_out}
+    for k, r in enumerate(rids):
+        idx = np.where(region_ids == r)[0]
+        # A group with no strong setting (close-up faces, say) gets a weak, often wrong tag.
+        # Name it after the moment most of it comes from instead.
+        if tagger and z[idx].mean(0)[tagger.tags.index(names[k])] < WEAK_TAG_Z:
+            top, cnt = Counter(moment_ids[i] for i in idx).most_common(1)[0]
+            base = mom_name.get(top) if cnt >= len(idx) / 2 else None
+            names[k] = f"{base} close-ups" if base else "close-ups"
+    regions = [
+        {"id": int(r), "name": nm, "count": int((region_ids == r).sum()), "center": region_tops[r]}
+        for r, nm in zip(rids, names)
+    ]
     people = []
     for pid in range(n_people):
         cands = [(f, face_owner[k][0]) for k, f in enumerate(all_faces) if f.person == pid]

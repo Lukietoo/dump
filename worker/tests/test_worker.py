@@ -150,3 +150,24 @@ def test_region_layout_islands_do_not_touch():
     for a in range(4):
         for b in range(a + 1, 4):
             assert np.linalg.norm(cents[a] - cents[b]) > rads[a] + rads[b]
+
+
+def test_region_clusters_splits_an_oversized_merge():
+    # 6 tight blobs of 12 plus two blobs of 30 that sit close together: k-means at k=7 merges
+    # the pair, and the oversize rule should split it back apart.
+    rng = np.random.default_rng(0)
+    blobs = [rng.normal(c, 0.05, (12, 2)) for c in [(0, 9), (9, 0), (-9, 0), (0, -9), (7, 7), (-7, -7)]]
+    a, b = rng.normal((3, 3), 0.05, (30, 2)), rng.normal((3.6, 3), 0.05, (30, 2))
+    x = np.vstack(blobs + [a, b])
+    lab = layout.region_clusters(x, k=7)
+    assert len(set(lab[-60:-30])) == 1 and len(set(lab[-30:])) == 1
+    assert lab[-60] != lab[-1]
+
+
+def test_island_layout_islands_do_not_touch():
+    pos, tops = layout.island_layout(["a"] * 30 + ["b"] * 10 + ["c"] * 5)
+    groups = [pos[:30], pos[30:40], pos[40:]]
+    for i in range(3):
+        for j in range(i + 1, 3):
+            d = np.linalg.norm(groups[i][:, None] - groups[j][None], axis=-1).min()
+            assert d > 0.02

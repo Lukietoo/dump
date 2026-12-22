@@ -26,7 +26,7 @@ export type Photo = {
 export type Layout = {
   version: number;
   photos: Photo[];
-  people: { id: number; name: string; cover_photo: string; count: number; center: [number, number] | null }[];
+  people: { id: number; name: string; cover_photo: string; cover_box: number[]; count: number; center: [number, number] | null }[];
   uploaders: { name: string; center: [number, number]; count: number }[];
   regions: { id: number; name: string; count: number; center: [number, number] }[];
   moments: { id: number; start: string; end: string; count: number; name: string | null; center: [number, number] }[];

@@ -4,7 +4,7 @@
 // the vertex shader tweens them, staggered, so 500 photos move at 60 fps.
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
-import { thumbUrl, type Layout, type MosaicPlan, type View } from "@/lib/api";
+import { largeUrl, thumbUrl, type Layout, type MosaicPlan, type Photo, type View } from "@/lib/api";
 
 const ATLAS = 4096;
 const SLOT = 128; // px per thumbnail in the atlas -> 32 x 32 = 1024 photos
@@ -73,6 +73,30 @@ function makeMesh(count: number, atlas: THREE.Texture): Mesh {
   const mesh = new THREE.Mesh(geo, mat) as Mesh;
   mesh.frustumCulled = false;
   return mesh;
+}
+
+/** Top-centre of the island made of the photos that match: where its label goes. */
+function islandTop(photos: Photo[], match: (p: Photo) => boolean, key: View): [number, number] | null {
+  const pts = photos.filter(match).map((p) => p.pos[key]);
+  if (!pts.length) return null;
+  const xs = pts.map((q) => q[0]);
+  return [(Math.min(...xs) + Math.max(...xs)) / 2, Math.max(...pts.map((q) => q[1]))];
+}
+
+/** A round crop of one face, cut from the display copy with CSS so no extra image is made. */
+function faceChip(dump: string, photo: Photo, box: number[], px = 34): HTMLDivElement {
+  const [x, y, w, h] = box;
+  const side = Math.max(w, h) * 1.5; // a little room around the face
+  const k = px / side;
+  const chip = document.createElement("div");
+  chip.className = "shrink-0 rounded-full ring-2 ring-white shadow-sm";
+  Object.assign(chip.style, {
+    width: `${px}px`, height: `${px}px`,
+    backgroundImage: `url("${largeUrl(dump, photo.id)}")`,
+    backgroundSize: `${photo.width * k}px ${photo.height * k}px`,
+    backgroundPosition: `${-(x + w / 2) * k + px / 2}px ${-(y + h / 2) * k + px / 2}px`,
+  });
+  return chip;
 }
 
 /** Median distance to the nearest neighbour: the cell size of a grid layout. */
@@ -255,11 +279,14 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     const key: View = view === "mosaic" ? "similarity" : view;
     const uploaders = layout.uploaders.map((u) => u.name);
     const tint = new THREE.Color();
-    // grids (time, color) keep square cells, so scale both axes alike; free-form maps use the width
+    // Grids (time, color) and islands (look, people, who) keep their shape, so both axes get the
+    // same scale and tiles can grow to fill their cell. Only the mosaic's backdrop stretches.
     const grid = key === "time" || key === "color";
+    const uniform = view !== "mosaic";
+    const maxX = Math.max(1e-3, ...photos.map((p) => Math.abs(p.pos[key][0])));
     const maxY = Math.max(1e-3, ...photos.map((p) => Math.abs(p.pos[key][1])));
-    const sx = grid ? Math.min(st.aspect * FIT_X, FIT_Y / maxY) : st.aspect * FIT_X;
-    const sy = grid ? sx : FIT_Y;
+    const sx = uniform ? Math.min((st.aspect * FIT_X) / (grid ? 1 : maxX), FIT_Y / maxY) : st.aspect * FIT_X;
+    const sy = uniform ? sx : FIT_Y;
     const world = photos.map((p) => [p.pos[key][0] * sx, p.pos[key][1] * sy] as [number, number]);
     photos.forEach((p, i) => {
       const to = world[i];
@@ -275,7 +302,8 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     });
     for (const a of ["aFrom", "aTo", "aSlot", "aDelay", "aHi", "aTint"]) g.getAttribute(a).needsUpdate = true;
     const u = mesh.material.uniforms;
-    u.uSize.value = grid ? 0.9 * nearestSpacing(world) : Math.min(0.2, 0.11 * Math.sqrt(120 / Math.max(n, 1)));
+    const size = uniform ? Math.min(grid ? 1 : 0.22, (grid ? 0.9 : 0.94) * nearestSpacing(world)) : Math.min(0.2, 0.11 * Math.sqrt(120 / Math.max(n, 1)));
+    u.uSize.value = size;
     u.uDim.value = highlight ? 1 : 0;
     u.uTintAmt.value = view === "uploader" ? 0.55 : 0;
     u.uAlpha.value = view === "mosaic" ? 0.0 : 1;
@@ -284,25 +312,37 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     // island labels (people / uploader), drawn as DOM so the text stays crisp
     const box = labelHost.current!;
     box.replaceChildren();
-    const place = (c: [number, number]) => ({ x: c[0] * sx, y: c[1] * sy + 0.02 });
+    const place = (c: [number, number], right?: boolean) => ({ x: c[0] * sx, y: c[1] * sy + (right ? 0 : size * 0.9) });
     const when = (iso: string) => new Date(iso).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" });
-    const items: { text: string; c: [number, number]; right?: boolean }[] =
+    const byId = new Map(photos.map((p) => [p.id, p]));
+    const items = (
+
       view === "people"
-        ? layout.people.filter((p) => p.center).map((p) => ({ text: p.name, c: p.center! }))
+        ? [
+            ...layout.people.map((p) => {
+              const photo = byId.get(p.cover_photo);
+              return { text: p.name, c: islandTop(photos, (q) => q.person === p.id, key), face: photo && p.cover_box ? { photo, box: p.cover_box } : undefined };
+            }),
+            { text: "no one", c: islandTop(photos, (q) => q.person < 0, key) },
+          ].filter((l) => l.c)
         : view === "uploader"
-          ? layout.uploaders.map((u) => ({ text: u.name, c: u.center }))
+          ? layout.uploaders.map((u) => ({ text: u.name, c: islandTop(photos, (q) => q.uploader === u.name, key) })).filter((l) => l.c)
           : view === "similarity"
             ? (layout.regions ?? []).map((r) => ({ text: r.name, c: r.center }))
             : view === "time"
               ? (layout.moments ?? []).map((m) => ({ text: m.name ? `${m.name}, ${when(m.start)}` : when(m.start), c: m.center, right: true }))
-              : [];
-    labels.current = items.map(({ text, c, right }) => {
+              : []
+    ) as { text: string; c: [number, number]; right?: boolean; face?: { photo: Photo; box: number[] } }[];
+    labels.current = items.map(({ text, c, right, face }) => {
       const el = document.createElement("div");
       if (right) el.dataset.anchor = "right";
-      el.className = "absolute left-0 top-0 whitespace-nowrap font-serif text-lg italic text-paper [text-shadow:0_0_6px_#fbfaf7,0_0_12px_#fbfaf7]";
-      el.textContent = text; // user-provided names: textContent, never innerHTML
+      el.className = "absolute left-0 top-0 flex items-center gap-2 whitespace-nowrap font-serif text-lg italic text-paper [text-shadow:0_0_6px_#fbfaf7,0_0_12px_#fbfaf7]";
+      if (face) el.appendChild(faceChip(dump, face.photo, face.box));
+      const span = document.createElement("span");
+      span.textContent = text; // user-provided names: textContent, never innerHTML
+      el.appendChild(span);
       box.appendChild(el);
-      return { el, ...place(c) };
+      return { el, ...place(c, right) };
     });
   }, [dump, layout, view, highlight]);
 

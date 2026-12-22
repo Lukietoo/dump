@@ -65,17 +65,17 @@ def similarity_layout(emb: np.ndarray, seed: int = 42) -> np.ndarray:
     return normalize(declutter(xy, thumb_spacing(n) * 0.9))
 
 
-def island_layout(labels: list, order: list | None = None, spacing: float = 0.045) -> tuple[np.ndarray, dict]:
+def island_layout(labels: list, order: list | None = None, scores: list[float] | None = None) -> tuple[np.ndarray, dict]:
     """One spiral island per label, islands placed on a ring by size (largest first).
 
-    Returns positions and {label: [cx, cy]} island centers so the frontend can place a chip.
+    Returns positions and {label: [cx, top_y]} so the frontend can place a label.
     """
     labels = list(labels)
     n = len(labels)
     counts: dict = {}
     for lab in labels:
         counts[lab] = counts.get(lab, 0) + 1
-    keys = order or sorted(counts, key=lambda k: (-counts[k], str(k)))
+    keys = [k for k in (order or sorted(counts, key=lambda k: (-counts[k], str(k)))) if k in counts]
     pos = np.zeros((n, 2))
     centers: dict = {}
     if not keys:
@@ -85,14 +85,13 @@ def island_layout(labels: list, order: list | None = None, spacing: float = 0.04
     else:
         radius = 1.0
         ring = [(radius * math.cos(2 * math.pi * k / len(keys) - math.pi / 2), radius * math.sin(2 * math.pi * k / len(keys) - math.pi / 2)) for k in range(len(keys))]
-    for key, c in zip(keys, ring):
-        idx = [i for i, lab in enumerate(labels) if lab == key]
-        pos[idx] = spiral(len(idx), c, spacing)
-        centers[key] = list(c)
-    span = np.abs(pos).max() or 1.0
-    scale = 0.95 / span
-    pos *= scale
-    centers = {k: [v[0] * scale, v[1] * scale] for k, v in centers.items()}
+    # Pack the islands tightly (sized by photo count, pushed apart until they don't touch) instead
+    # of fixing them on a wide ring, so the photos fill the screen and faces stay readable.
+    kid = {k: j for j, k in enumerate(keys)}
+    ids = np.array([kid[lab] for lab in labels])
+    anchors = np.array(ring, np.float64)[ids]
+    pos, tops = region_layout(anchors, ids, list(scores) if scores is not None else [0.0] * n)
+    centers = {k: tops[kid[k]] for k in keys}
     return pos, centers
 
 
@@ -126,7 +125,19 @@ def region_clusters(feats: np.ndarray, k: int | None = None) -> np.ndarray:
     from sklearn.cluster import KMeans
 
     k = k or int(np.clip(round(np.sqrt(n / 3)), 2, 12))
-    return KMeans(n_clusters=k, n_init=10, random_state=0).fit_predict(feats)
+    labels = KMeans(n_clusters=k, n_init=10, random_state=0).fit_predict(feats)
+    # k-means on a fixed k tends to merge two real scenes into one oversized region.
+    # Bisect any region more than twice the median size (one pass, so it can't cascade).
+    sizes = np.bincount(labels, minlength=k)
+    med = np.median(sizes)
+    nxt = k
+    for r in range(k):
+        idx = np.where(labels == r)[0]
+        if len(idx) >= 16 and len(idx) > 2 * med:
+            sub = KMeans(n_clusters=2, n_init=10, random_state=0).fit_predict(feats[idx])
+            labels[idx[sub == 1]] = nxt
+            nxt += 1
+    return labels
 
 
 def region_layout(anchor_xy: np.ndarray, region_ids: np.ndarray, scores: list[float]) -> tuple[np.ndarray, dict]:
