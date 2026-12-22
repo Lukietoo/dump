@@ -25,37 +25,57 @@ export type Photo = {
 
 export type Layout = {
   version: number;
+  cells: Record<View, number>;
   photos: Photo[];
-  people: { id: number; name: string; cover_photo: string; cover_box: number[]; count: number; center: [number, number] | null }[];
+  people: { id: number; name: string; named?: boolean; cover_photo: string; cover_box: number[]; count: number; center: [number, number] | null }[];
   uploaders: { name: string; center: [number, number]; count: number }[];
   regions: { id: number; name: string; count: number; center: [number, number] }[];
   moments: { id: number; start: string; end: string; count: number; name: string | null; center: [number, number] }[];
   stats: Record<string, number>;
 };
 
+export type Status = { photos: number; sorted: number; processing: boolean; version: number; error: string | null };
 export type MosaicPlan = { target: string; rows: number; cols: number; cells: string[]; colors: string[] };
 
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
 async function json<T>(res: Response): Promise<T> {
-  if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+  if (!res.ok) throw new ApiError(res.status, await res.text());
   return res.json() as Promise<T>;
 }
 
 export const largeUrl = (dump: string, id: string) => `${API}/dumps/${dump}/large/${id}.jpg`;
 export const thumbUrl = (dump: string, id: string) => `${API}/dumps/${dump}/thumbs/${id}.jpg`;
 
+export const carouselUrl = (dump: string, ids: string[]) => `${API}/dumps/${dump}/carousel.zip?ids=${ids.join(",")}`;
+
+/** Local wall-clock ISO time, the same form the worker reads from EXIF. */
+const localIso = (ms: number) => new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
+
 export const api = {
   createDump: () => fetch(`${API}/dumps`, { method: "POST" }).then((r) => json<{ id: string }>(r)),
   status: (dump: string) =>
-    fetch(`${API}/dumps/${dump}/status`).then((r) => json<{ photos: number; processing: boolean; version: number }>(r)),
+    fetch(`${API}/dumps/${dump}/status`).then((r) => json<Status>(r)),
   layout: (dump: string) => fetch(`${API}/dumps/${dump}/layout`).then((r) => json<Layout>(r)),
   search: (dump: string, q: string) =>
     fetch(`${API}/dumps/${dump}/search?q=${encodeURIComponent(q)}`).then((r) => json<{ id: string; score: number }[]>(r)),
   mosaic: (dump: string, photo: string, cols = 40) =>
     fetch(`${API}/dumps/${dump}/mosaic/${photo}/plan?cols=${cols}`).then((r) => json<MosaicPlan>(r)),
+  namePerson: (dump: string, person: number, name: string) =>
+    fetch(`${API}/dumps/${dump}/people/${person}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
+    }).then((r) => json<{ name: string }>(r)),
   upload: (dump: string, uploader: string, files: File[]) => {
     const body = new FormData();
     body.set("uploader", uploader);
-    files.forEach((f) => body.append("files", f));
-    return fetch(`${API}/dumps/${dump}/photos`, { method: "POST", body }).then((r) => json<{ saved: number }>(r));
+    files.forEach((f) => {
+      body.append("files", f);
+      body.append("taken", localIso(f.lastModified));
+    });
+    return fetch(`${API}/dumps/${dump}/photos`, { method: "POST", body }).then((r) => json<{ saved: number; skipped: number }>(r));
   },
 };

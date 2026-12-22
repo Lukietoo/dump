@@ -2,6 +2,9 @@
 // worker; these views get sections, so both read the same "sort by" choice.
 import type { Layout, Photo, View } from "./api";
 
+const date = (iso: string) =>
+  new Date(iso).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
 export type Group = { key: string; title: string; note: string; photos: Photo[] };
 
 const day = (iso: string) =>
@@ -10,6 +13,8 @@ const day = (iso: string) =>
 const HUES: [string, number][] = [
   ["Reds", 15], ["Oranges", 40], ["Yellows", 65], ["Greens", 150], ["Teals", 195], ["Blues", 250], ["Purples", 290], ["Pinks", 345], ["Reds", 360],
 ];
+
+const COLOR_ORDER = [...new Set(HUES.map(([n]) => n)), "Lights", "Darks"]; // greys go last, as on the map
 
 function colorBin(rgb: number[]): string {
   const [r, g, b] = rgb.map((v) => v / 255);
@@ -35,7 +40,9 @@ export function groupPhotos(layout: Layout, sort: View): Group[] {
       add(`r${p.region}`, r ? r.name : "Everything else", "", p);
     } else if (sort === "people") {
       const who = layout.people.find((x) => x.id === p.person);
-      add(`p${p.person}`, who ? who.name : "No one in frame", "", p);
+      if (who) add(`p${who.id}`, who.name, "", p);
+      else if (p.faces.length) add("last-1", "Not sure who", "", p);
+      else add("last-2", "No faces", "", p);
     } else if (sort === "time") {
       const m = layout.moments.find((x) => x.id === p.moment)!;
       add(`m${p.moment}`, m.name ?? `Moment ${m.id + 1}`, day(m.start), p);
@@ -53,8 +60,11 @@ export function groupPhotos(layout: Layout, sort: View): Group[] {
     else g.note += ` · ${g.photos.length}`;
   }
   if (sort === "time") groups.sort((a, b) => byTime(a.photos[0], b.photos[0]));
-  else if (sort === "color") groups.sort((a, b) => HUES.findIndex(([n]) => n === a.title) - HUES.findIndex(([n]) => n === b.title));
-  else groups.sort((a, b) => Number(a.key.endsWith("-1")) - Number(b.key.endsWith("-1")) || b.photos.length - a.photos.length);
+  else if (sort === "color") groups.sort((a, b) => COLOR_ORDER.indexOf(a.title) - COLOR_ORDER.indexOf(b.title));
+  else {
+    const last = (g: Group) => (g.key.startsWith("last-") ? Number(g.key.slice(5)) : 0);
+    groups.sort((a, b) => last(a) - last(b) || b.photos.length - a.photos.length);
+  }
   return groups;
 }
 
@@ -67,4 +77,21 @@ export function pickCarousel(layout: Layout, sort: View, n = 10): Photo[] {
   return sort === "time" || sort === "similarity" ? out.sort(byTime) : out;
 }
 
-export { day as formatTime };
+/** The photo the mosaic rebuilds: a face that fills the frame still reads when it's made of tiles. */
+export function mosaicTarget(layout: Layout): Photo | null {
+  const fill = (p: Photo) => {
+    const side = Math.min(p.width, p.height); // thumbnails are the centered square of the photo
+    const x0 = (p.width - side) / 2, y0 = (p.height - side) / 2;
+    let best = 0;
+    for (const { box: [x, y, w, h] } of p.faces) {
+      if (x < x0 || y < y0 || x + w > x0 + side || y + h > y0 + side) continue; // cut off by the crop
+      const off = Math.hypot(x + w / 2 - x0 - side / 2, y + h / 2 - y0 - side / 2) / side;
+      best = Math.max(best, Math.min((w * h) / (side * side), 0.35) - 0.3 * off);
+    }
+    return best;
+  };
+  const pool = layout.photos.filter((p) => p.is_best);
+  return pool.sort((a, b) => fill(b) - fill(a) || b.score - a.score)[0] ?? null;
+}
+
+export { day as formatTime, date as formatDate };

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 
 import numpy as np
 
@@ -65,34 +66,23 @@ def similarity_layout(emb: np.ndarray, seed: int = 42) -> np.ndarray:
     return normalize(declutter(xy, thumb_spacing(n) * 0.9))
 
 
-def island_layout(labels: list, order: list | None = None, scores: list[float] | None = None) -> tuple[np.ndarray, dict]:
-    """One spiral island per label, islands placed on a ring by size (largest first).
+def island_layout(labels: list, order: list | None = None, scores: list[float] | None = None) -> tuple[np.ndarray, dict, float]:
+    """One island per label (people, uploaders), neighbours in `order` placed next to each other.
 
-    Returns positions and {label: [cx, top_y]} so the frontend can place a label.
+    Returns positions, {label: [cx, top_y]} so the frontend can place a label, and the cell size.
     """
     labels = list(labels)
     n = len(labels)
-    counts: dict = {}
-    for lab in labels:
-        counts[lab] = counts.get(lab, 0) + 1
+    counts = Counter(labels)
     keys = [k for k in (order or sorted(counts, key=lambda k: (-counts[k], str(k)))) if k in counts]
-    pos = np.zeros((n, 2))
-    centers: dict = {}
     if not keys:
-        return pos, centers
-    if len(keys) == 1:
-        ring = [(0.0, 0.0)]
-    else:
-        radius = 1.0
-        ring = [(radius * math.cos(2 * math.pi * k / len(keys) - math.pi / 2), radius * math.sin(2 * math.pi * k / len(keys) - math.pi / 2)) for k in range(len(keys))]
-    # Pack the islands tightly (sized by photo count, pushed apart until they don't touch) instead
-    # of fixing them on a wide ring, so the photos fill the screen and faces stay readable.
+        return np.zeros((n, 2)), {}, 1.0
     kid = {k: j for j, k in enumerate(keys)}
     ids = np.array([kid[lab] for lab in labels])
-    anchors = np.array(ring, np.float64)[ids]
-    pos, tops = region_layout(anchors, ids, list(scores) if scores is not None else [0.0] * n)
-    centers = {k: tops[kid[k]] for k in keys}
-    return pos, centers
+    a = 2 * np.pi * ids / len(keys) + np.pi / 2
+    ring = np.stack([-np.cos(a), np.sin(a)], axis=1) if len(keys) > 1 else np.zeros((n, 2))
+    pos, tops, cell = region_layout(ring, ids, list(scores) if scores is not None else [0.0] * n)
+    return pos, {k: tops[kid[k]] for k in keys}, cell
 
 
 def declutter(pos: np.ndarray, min_dist: float, iters: int = 80, seed: int = 0) -> np.ndarray:
@@ -140,45 +130,78 @@ def region_clusters(feats: np.ndarray, k: int | None = None) -> np.ndarray:
     return labels
 
 
-def region_layout(anchor_xy: np.ndarray, region_ids: np.ndarray, scores: list[float]) -> tuple[np.ndarray, dict]:
-    """Separated islands, one per region: each a sunflower of its photos (best shot in the middle),
-    placed where that region sits on the UMAP map, then pushed apart until no two islands touch.
+def disc(n: int) -> np.ndarray:
+    """n cells of a unit square grid that together look round, nearest the middle first.
 
-    Returns positions in [-1, 1] and {region: [cx, top_y]} for labels.
+    Unlike a spiral, thumbnails on a grid neither overlap nor leave gaps, so tiles can fill their cell.
     """
+    side = int(np.ceil(np.sqrt(n))) + 3
+    best = None
+    for off in ((0.0, 0.0), (0.5, 0.5), (0.5, 0.0)):  # center on a cell, a corner or an edge: take the rounder one
+        g = np.arange(-side, side + 1)
+        cells = np.stack(np.meshgrid(g + off[0], g + off[1]), axis=-1).reshape(-1, 2)
+        r = np.hypot(*cells.T)
+        pick = np.lexsort((np.arctan2(cells[:, 0], cells[:, 1]).round(6), r.round(6)))[:n]
+        if best is None or r[pick].max() < best[0] - 1e-9:
+            best = (r[pick].max(), cells[pick])
+    return best[1] - (best[1].max(0) + best[1].min(0)) / 2
+
+
+ASPECT = 1.45  # width / height the islands aim to fill together (a laptop window minus the panel)
+
+
+def region_layout(anchor_xy: np.ndarray, region_ids: np.ndarray, scores: list[float]) -> tuple[np.ndarray, dict, float]:
+    """Separated islands, one per region: each a round block of its photos (best shot in the middle).
+
+    Islands start where their photos sit on the map, are pulled together and pushed apart until none
+    touch, with clear space above each one for its label. Returns positions in [-1, 1],
+    {region: [cx, top_y]} where top_y is the top edge of the island, and the size of one photo's cell.
+    """
+    region_ids = np.asarray(region_ids)
     n = len(region_ids)
-    pos = np.zeros((n, 2))
-    keys = sorted(set(region_ids.tolist()))
     if n == 0:
-        return pos, {}
-    spacing = 1.0
-    radius = {r: spacing * np.sqrt((region_ids == r).sum() + 0.5) + spacing for r in keys}
-    centers = np.array([anchor_xy[region_ids == r].mean(0) for r in keys], np.float64)
-    # scale anchors up to island units, then relax overlaps between circles
-    centers *= sum(radius.values()) / max(len(keys), 1) * 2.2
-    rad = np.array([radius[r] for r in keys])
-    for _ in range(300):
-        moved = False
-        for a in range(len(keys)):
-            for b in range(a + 1, len(keys)):
-                d = centers[b] - centers[a]
-                dist = np.linalg.norm(d) + 1e-9
-                need = rad[a] + rad[b] + 0.8 * spacing
-                if dist < need:
-                    push = (need - dist) / 2 * d / dist
-                    centers[a] -= push
-                    centers[b] += push
-                    moved = True
-        if not moved:
-            break
+        return np.zeros((0, 2)), {}, 1.0
+    keys = sorted(set(region_ids.tolist()))
+    blocks = {r: disc(int((region_ids == r).sum())) for r in keys}  # in cells
+    # labels keep their size on screen while cells shrink as a dump grows, so in cells they get bigger
+    label_h = 0.7 + 0.09 * np.sqrt(n)
+    label_w = 0.3 * np.sqrt(n)
+    radius = np.array([max(np.hypot(*blocks[r].T).max() + 0.7, label_w / 2) for r in keys]) + label_h / 2 + 0.15
+    need = radius[:, None] + radius[None]
+    np.fill_diagonal(need, 0)
+
+    def separate(c: np.ndarray, rounds: int) -> np.ndarray:
+        for _ in range(rounds):
+            d = c[:, None] - c[None]
+            dist = np.hypot(d[..., 0], d[..., 1]) + np.eye(len(c))
+            over = np.clip(need - dist, 0, None)
+            if over.max() < 1e-3:
+                break
+            c = c + (d / dist[..., None] * over[..., None]).sum(1) * 0.35
+        return c
+
+    start = np.array([np.asarray(anchor_xy)[region_ids == r].mean(0) for r in keys], np.float64)
+    start = (start - start.mean(0)) * radius.sum()  # spread out, keeping each island's direction
+    start += np.random.default_rng(0).normal(0, 1e-3, start.shape)  # two islands can share an anchor
+    pull = 0.05 * np.array([1 / ASPECT, ASPECT])
+    best_size, centers = np.inf, start
+    for turn in np.arange(0, np.pi, np.pi / 8) if len(keys) > 1 else [0.0]:  # which way up is arbitrary: keep the turn that fits best
+        cos, sin = np.cos(turn), np.sin(turn)
+        c = start @ np.array([[cos, sin], [-sin, cos]])
+        for _ in range(250):
+            c = separate(c * (1 - pull), 3)
+        c = separate(c, 3000)
+        w, h = (c + radius[:, None]).max(0) - (c - radius[:, None]).min(0)
+        if max(w / ASPECT, h) < best_size - 1e-6:
+            best_size, centers = max(w / ASPECT, h), c
+
+    pos = np.zeros((n, 2))
     tops = {}
-    for r, c in zip(keys, centers):
+    for r, xy in zip(keys, centers):
         idx = np.where(region_ids == r)[0]
-        idx = idx[np.argsort([-scores[i] for i in idx])]
-        pos[idx] = spiral(len(idx), c, spacing)
-        tops[r] = [float(c[0]), float(pos[idx][:, 1].max() + spacing * 1.2)]
-    shift = (pos.max(0) + pos.min(0)) / 2
-    scale = 0.95 / (np.abs(pos - shift).max() or 1.0)
-    pos = (pos - shift) * scale
-    tops = {r: [(v[0] - shift[0]) * scale, (v[1] - shift[1]) * scale] for r, v in tops.items()}
-    return pos, tops
+        idx = idx[np.argsort([-scores[i] for i in idx], kind="stable")]
+        pos[idx] = blocks[r] + xy - [0, label_h / 2]  # the label takes the top of the island's circle
+        tops[r] = [float(xy[0]), float(pos[idx][:, 1].max() + 0.5)]
+    lo, hi = pos.min(0) - 0.5, pos.max(0) + 0.5
+    mid, scale = (lo + hi) / 2, 1 / ((hi - lo) / 2).max()
+    return (pos - mid) * scale, {r: [(t[0] - mid[0]) * scale, (t[1] - mid[1]) * scale] for r, t in tops.items()}, float(scale)

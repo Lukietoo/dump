@@ -2,10 +2,14 @@
 from datetime import datetime, timedelta
 
 import numpy as np
+import pytest
 from PIL import Image
 
 from dump_worker import color, layout, mosaic, timeline
-from dump_worker.imageio import capture_time
+from dump_worker.embed import search
+from dump_worker.faces import Face, cluster_people
+from dump_worker.imageio import capture_time, list_images, load_rgb
+from dump_worker.labels import Tagger
 from dump_worker.pipeline import VIEWS, PhotoIn, process
 
 
@@ -40,7 +44,7 @@ def test_moments_split_on_gap():
     t0 = datetime(2026, 7, 4, 12)
     times = [t0, t0 + timedelta(minutes=10), t0 + timedelta(hours=3), t0 + timedelta(hours=3, minutes=5)]
     assert timeline.moments(times) == [0, 0, 1, 1]
-    pos = timeline.time_layout(times, [0, 0, 1, 1])
+    pos, _ = timeline.time_layout(times, [0, 0, 1, 1])
     assert pos[2, 1] < pos[0, 1]  # later moment is a lower band
 
 
@@ -55,7 +59,7 @@ def test_dominant_and_signature_color():
 
 def test_color_layout_is_a_sorted_grid():
     cols = [[250, 20, 20], [20, 20, 250], [128, 128, 128], [20, 250, 20], [250, 20, 20]]
-    pos = color.color_layout(cols)
+    pos, cell = color.color_layout(cols)
     d = np.linalg.norm(pos[:, None] - pos[None], axis=-1) + np.eye(5)
     assert d.min() > 0.1 and np.abs(pos).max() <= 1
     # reading order: the grey comes last
@@ -64,7 +68,7 @@ def test_color_layout_is_a_sorted_grid():
 
 
 def test_island_layout_groups_labels():
-    pos, centers = layout.island_layout(["a"] * 6 + ["b"] * 4)
+    pos, centers, _ = layout.island_layout(["a"] * 6 + ["b"] * 4)
     assert set(centers) == {"a", "b"}
     ca, cb = pos[:6].mean(0), pos[6:].mean(0)
     assert np.linalg.norm(ca - cb) > 0.5
@@ -139,17 +143,35 @@ def test_declutter_separates_points():
     assert d.min() > 0.05
 
 
-def test_region_layout_islands_do_not_touch():
-    rng = np.random.default_rng(0)
-    ids = np.repeat(np.arange(4), [30, 20, 10, 5])
-    anchor = rng.normal(0, 0.01, (65, 2))  # all anchors piled up: worst case
-    pos, tops = layout.region_layout(anchor, ids, list(rng.random(65)))
-    assert set(tops) == {0, 1, 2, 3} and np.abs(pos).max() <= 1.0001
-    cents = np.array([pos[ids == r].mean(0) for r in range(4)])
-    rads = np.array([np.linalg.norm(pos[ids == r] - cents[r], axis=1).max() for r in range(4)])
-    for a in range(4):
-        for b in range(a + 1, 4):
-            assert np.linalg.norm(cents[a] - cents[b]) > rads[a] + rads[b]
+def cell_size(block):
+    d = np.abs(block[:, None] - block[None]).max(-1) + 9 * np.eye(len(block))
+    return d.min()
+
+
+@pytest.mark.parametrize("sizes", [[32, 31, 27, 25, 21, 20, 17, 14, 5], [200, 1, 1, 1], [8] * 30, [3, 2, 1]])
+def test_region_layout_tiles_and_islands_do_not_overlap(sizes):
+    ids = np.repeat(np.arange(len(sizes)), sizes)
+    anchor = np.random.default_rng(0).normal(size=(len(sizes), 2))[ids]
+    pos, tops, unit = layout.region_layout(anchor, ids, [0.0] * len(ids))
+    assert np.abs(pos).max() <= 1
+    cell = cell_size(pos[ids == int(np.argmax(sizes))])
+    assert cell == pytest.approx(unit)
+    for a in range(len(sizes)):
+        x, top = tops[a]
+        assert top >= pos[ids == a][:, 1].max()
+        for b in range(len(sizes)):
+            if a != b:
+                gap = np.abs(pos[ids == a][:, None] - pos[ids == b][None]).max(-1).min()
+                assert gap > 1.2 * cell  # tiles are one cell wide, so more than a cell apart = daylight between
+                near = (np.abs(pos[ids == b][:, 0] - x) < cell / 2) & (pos[ids == b][:, 1] > top)
+                assert not near.any() or pos[ids == b][near][:, 1].min() - top > cell  # room for the label
+
+
+def test_disc_keeps_the_first_photo_in_the_middle():
+    for n in (1, 2, 5, 25, 60):
+        d = layout.disc(n)
+        assert len({tuple(p) for p in d.round(3).tolist()}) == n
+        assert np.hypot(*d[0]) <= np.hypot(*d.T).min() + 1.01
 
 
 def test_region_clusters_splits_an_oversized_merge():
@@ -164,10 +186,52 @@ def test_region_clusters_splits_an_oversized_merge():
     assert lab[-60] != lab[-1]
 
 
-def test_island_layout_islands_do_not_touch():
-    pos, tops = layout.island_layout(["a"] * 30 + ["b"] * 10 + ["c"] * 5)
-    groups = [pos[:30], pos[30:40], pos[40:]]
-    for i in range(3):
-        for j in range(i + 1, 3):
-            d = np.linalg.norm(groups[i][:, None] - groups[j][None], axis=-1).min()
-            assert d > 0.02
+def fake_faces(spec, noise, seed=0):
+    """Unit vectors around a few random directions: spec = photos per person."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for n in spec:
+        base = rng.normal(size=128)
+        for _ in range(n):
+            v = base / np.linalg.norm(base) + rng.normal(size=128) * noise / np.sqrt(128)
+            out.append(Face(box=[0, 0, 40, 40], score=0.9, embedding=(v / np.linalg.norm(v)).astype(np.float32)))
+    return out
+
+
+def test_people_one_person_two_people_and_strangers():
+    faces = fake_faces([8], 0.8)
+    assert cluster_people(faces) == 1 and {f.person for f in faces} == {0}
+    faces = fake_faces([4, 9, 1, 1, 2], 0.8)  # two friends, then people seen once or twice
+    assert cluster_people(faces) == 2
+    assert [f.person for f in faces] == [1] * 4 + [0] * 9 + [-1] * 4
+    assert cluster_people([]) == 0
+
+
+def test_search_returns_nothing_when_nothing_matches():
+    vecs = np.eye(4, dtype=np.float32)
+    assert search(np.array([0.1, 0.12, 0.05, 0.0]), vecs) == []
+    assert [i for i, _ in search(np.array([0.30, 0.28, 0.10, 0.0]), vecs)] == [0, 1]
+
+
+def test_heic_photos_load(tmp_path):
+    import pillow_heif
+
+    pillow_heif.from_pillow(solid((200, 30, 30))).save(tmp_path / "IMG_1.HEIC")
+    assert [p.name for p in list_images(tmp_path)] == ["IMG_1.HEIC"]
+    r, g, b = load_rgb(tmp_path / "IMG_1.HEIC").getpixel((10, 10))
+    assert r > 170 and g < 70 and b < 70
+
+
+def test_weak_groups_get_no_name():
+    tags = ["beach", "forest", "snow"]
+
+    class T:
+        def text(self, q):
+            return np.eye(3, dtype=np.float32)[tags.index(q.removeprefix("a photo of "))]
+
+    tagger = Tagger(T(), tags)
+    emb = np.array([[1, 0, 0]] * 6 + [[0, 1, 0]] * 6 + [[0.5, 0.5, 0]] * 6, np.float32)
+    z, raw = tagger.zscores(emb), tagger.affinity(emb)
+    groups = [(z[a : a + 6], raw[a : a + 6]) for a in (0, 6, 12)]
+    assert tagger.name_groups(groups) == ["beach", "forest", None]
+    assert tagger.name_group(z[:1], raw[:1]) is None  # one photo is not enough evidence

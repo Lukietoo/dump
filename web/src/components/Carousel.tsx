@@ -3,7 +3,7 @@
 // Drag, arrow keys or the strip below all move it; tapping a strip photo swaps it into the slide.
 import { animate, motion, useMotionValue } from "framer-motion";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { largeUrl, thumbUrl, type Layout, type Photo, type View } from "@/lib/api";
+import { carouselUrl, largeUrl, thumbUrl, type Layout, type Photo, type View } from "@/lib/api";
 import { formatTime, pickCarousel } from "@/lib/groups";
 
 type Props = { dump: string; layout: Layout; sort: View };
@@ -16,12 +16,21 @@ export default function Carousel({ dump, layout, sort }: Props) {
   const x = useMotionValue(0);
   const [w, setW] = useState(420);
 
-  // a new sort picks a new set
-  const [lastPicked, setLastPicked] = useState(picked);
-  if (picked !== lastPicked) {
-    setLastPicked(picked);
-    setSlides(picked);
-    setI(0);
+  // A new sort picks a new set. New photos from someone else do too, unless you've already swapped
+  // slides by hand: then your set stays and only the photo records are refreshed.
+  const [edited, setEdited] = useState(false);
+  const [last, setLast] = useState({ sort, picked });
+  if (picked !== last.picked) {
+    setLast({ sort, picked });
+    if (edited && sort === last.sort) {
+      const now = new Map(layout.photos.map((p) => [p.id, p]));
+      setSlides(slides.map((p) => now.get(p.id) ?? p));
+    } else {
+      setSlides(picked);
+      setEdited(false);
+      if (sort !== last.sort) setI(0);
+      else setI((v) => Math.min(v, picked.length - 1));
+    }
   }
 
   useEffect(() => {
@@ -85,16 +94,18 @@ export default function Carousel({ dump, layout, sort }: Props) {
 
       {cur && (
         <p className="font-mono text-[11px] uppercase tracking-wider text-muted">
-          {formatTime(cur.time)} · shot by {cur.uploader}
+          {formatTime(cur.time)} · shot by {cur.uploader} ·{" "}
+          <a href={carouselUrl(dump, slides.map((p) => p.id))} className="text-paper underline underline-offset-4 hover:opacity-70">save slides</a>
         </p>
       )}
 
       <div className="w-full max-w-3xl">
-        <p className="mb-2 text-center text-xs text-muted">Tap a photo to swap it into slide {i + 1}</p>
+        {bench.length > 0 && <p className="mb-2 text-center text-xs text-muted">Tap a photo to swap it into slide {i + 1}</p>}
         <div className="no-scrollbar flex gap-1 overflow-x-auto">
           {bench.map((p) => (
             <button key={p.id} className="h-14 w-14 shrink-0 overflow-hidden opacity-70 transition hover:opacity-100"
-              onClick={() => setSlides((s) => s.map((q, k) => (k === i ? p : q)))}>
+              aria-label={`use this photo for slide ${i + 1}`}
+              onClick={() => { setEdited(true); setSlides((s) => s.map((q, k) => (k === i ? p : q))); }}>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={thumbUrl(dump, p.id)} alt="" className="h-full w-full object-cover" />
             </button>

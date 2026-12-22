@@ -18,16 +18,16 @@ def moments(times: list[datetime], gap: timedelta = timedelta(minutes=45)) -> li
     return out
 
 
-def time_layout(times: list[datetime], moment_ids: list[int], cell: float = 0.05) -> np.ndarray:
+def time_layout(times: list[datetime], moment_ids: list[int], cell: float = 0.05) -> tuple[np.ndarray, float]:
     """A contact sheet: one band per moment, top to bottom in time order, photos left to right.
 
     Long moments wrap onto extra rows inside their band; bands are separated by a gap that holds
-    the moment's label.
+    the moment's label. Returns positions and the size of one photo's cell.
     """
     n = len(times)
     pos = np.zeros((n, 2))
     if n == 0:
-        return pos
+        return pos, 1.0
     biggest = max(moment_ids.count(m) for m in set(moment_ids))
     cols = int(np.clip(biggest, 6, 30))  # one row per moment when it fits
     y = 0.0
@@ -39,5 +39,5 @@ def time_layout(times: list[datetime], moment_ids: list[int], cell: float = 0.05
     # anchor the sheet's left edge so every band starts at the same x
     pos[:, 0] -= pos[:, 0].max() / 2 - 0.12 * pos[:, 0].max()  # shifted right: labels sit on the left
     pos[:, 1] -= (pos[:, 1].max() + pos[:, 1].min()) / 2
-    span = np.abs(pos).max() or 1.0
-    return pos / span * 0.95
+    span = np.abs(pos).max() or cell
+    return pos / span * 0.95, cell / span * 0.95

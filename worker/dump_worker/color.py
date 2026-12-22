@@ -1,8 +1,7 @@
-"""Dominant colors (k-means in LAB) and color-wheel placement."""
+"""Dominant colors (k-means in LAB) and the color-sorted grid."""
 from __future__ import annotations
 
 import colorsys
-import math
 
 import cv2
 import numpy as np
@@ -37,21 +36,13 @@ def signature_color(colors: list[dict]) -> list[int]:
     return best
 
 
-def wheel_position(rgb: list[int]) -> tuple[float, float]:
-    """Hue -> angle, saturation -> radius. Greys sit near the middle."""
-    h, s, v = colorsys.rgb_to_hsv(*(x / 255 for x in rgb))
-    r = 0.15 + 0.85 * min(1.0, s * (0.4 + 0.6 * v) * 1.4)
-    a = 2 * math.pi * h - math.pi / 2
-    return r * math.cos(a), r * math.sin(a)
-
-
-def color_layout(sig_colors: list[list[int]]) -> np.ndarray:
+def color_layout(sig_colors: list[list[int]]) -> tuple[np.ndarray, float]:
     """A sorted swatch grid: hue runs through the grid in reading order, greys collect at the end,
-    so the whole dump reads as one gradient."""
+    so the whole dump reads as one gradient. Returns positions and the size of one photo's cell."""
     n = len(sig_colors)
     pos = np.zeros((n, 2))
     if n == 0:
-        return pos
+        return pos, 1.0
     keys = []
     for rgb in sig_colors:
         h, s_, v = colorsys.rgb_to_hsv(*(x / 255 for x in rgb))
@@ -65,4 +56,4 @@ def color_layout(sig_colors: list[list[int]]) -> np.ndarray:
         pos[i] = (c, -r)
     pos -= (pos.max(0) + pos.min(0)) / 2
     span = np.abs(pos).max() or 1.0
-    return pos / span * 0.95
+    return pos / span * 0.95, 0.95 / span

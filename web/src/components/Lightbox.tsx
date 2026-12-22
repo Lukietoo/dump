@@ -2,7 +2,7 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { useEffect } from "react";
 import { largeUrl, type Layout, type Photo } from "@/lib/api";
-import { formatTime } from "@/lib/groups";
+import { formatDate } from "@/lib/groups";
 
 type Props = { dump: string; layout: Layout; photo: Photo | null; onClose: () => void; onStep: (dir: 1 | -1) => void };
 
@@ -11,6 +11,7 @@ export default function Lightbox({ dump, layout, photo, onClose, onStep }: Props
     if (!photo) return;
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
+      if ((e.target as HTMLElement).tagName === "INPUT") return;
       if (e.key === "ArrowRight") onStep(1);
       if (e.key === "ArrowLeft") onStep(-1);
     };
@@ -32,7 +33,7 @@ export default function Lightbox({ dump, layout, photo, onClose, onStep }: Props
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={largeUrl(dump, photo.id)} alt="" className="max-h-[78vh] w-auto object-contain" />
             <figcaption className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] uppercase tracking-wider text-muted">
-              <span>{formatTime(photo.time)}</span>
+              <span>{formatDate(photo.time)}</span>
               {moment?.name && <span>{moment.name}</span>}
               <span>shot by {photo.uploader}</span>
               {people.length > 0 && <span>{people.join(", ")}</span>}

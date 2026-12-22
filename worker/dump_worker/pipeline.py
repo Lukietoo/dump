@@ -7,11 +7,12 @@ tweens thumbnails between these positions, so switching views is pure animation.
 """
 from __future__ import annotations
 
-from collections import Counter
-
 import hashlib
 import json
+import os
+import shutil
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -20,7 +21,7 @@ import cv2
 import numpy as np
 
 from . import color, layout, timeline
-from .faces import Face
+from .faces import Face, cluster_people, person_centroids
 from .imageio import capture_time, load_rgb, save_large, save_thumbnail, to_bgr
 
 VIEWS = ("similarity", "people", "time", "color", "uploader")
@@ -30,9 +31,12 @@ VIEWS = ("similarity", "people", "time", "color", "uploader")
 class PhotoIn:
     path: Path
     uploader: str = "you"
+    pid: str | None = None  # content id, when the caller already knows it
 
 
-WEAK_TAG_Z = 1.1  # below this, a region's best scene tag is mostly noise (seen: 0.8 vs 1.46+ for real scenes)
+BATCH = 32  # new photos decoded and embedded at a time, so a 500-photo upload fits in memory
+UNSURE, NOBODY = -1, -2  # people islands for "a face we can't place" and "no face at all"
+
 
 def photo_id(path: Path) -> str:
     return hashlib.sha1(path.read_bytes()).hexdigest()[:12]
@@ -43,11 +47,20 @@ def sharpness(bgr: np.ndarray) -> float:
     return float(cv2.Laplacian(gray, cv2.CV_64F).var())
 
 
-def _features(p: PhotoIn, pid: str, thumbs: Path, face_analyzer):
+def _place(src: Path, dst: Path) -> None:
+    """Put a cached file in the output without copying it when the disk allows hard links."""
+    dst.unlink(missing_ok=True)
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copyfile(src, dst)
+
+
+def _features(p: PhotoIn, pid: str, cache: Path, face_analyzer):
     """Everything per photo that doesn't depend on the rest of the dump: (record, image, face embeddings)."""
     img = load_rgb(p.path, max_side=1280)
-    save_thumbnail(img, thumbs / f"{pid}.jpg")
-    save_large(img, thumbs.parent / "large" / f"{pid}.jpg")
+    save_thumbnail(img, cache / f"{pid}.jpg")
+    save_large(img, cache / f"{pid}.large.jpg")
     when, from_exif = capture_time(p.path)
     bgr = to_bgr(img)
     faces = face_analyzer.analyze(bgr) if face_analyzer else []
@@ -66,8 +79,8 @@ def scene_features(emb: np.ndarray, records: list[dict], tagger) -> np.ndarray:
     """What a photo shows (setting + light), not who is in it.
 
     Tag z-scores carry the setting; mean LAB color carries the light (golden hour vs neon vs fog).
-    Color gets about half the total variance. Measured on the 192-photo demo set (8 true scenes): k-means
-    agreement with the scenes (adjusted Rand) goes from 0.09 on raw CLIP vectors to about 0.55.
+    Color gets about half the total variance. On the 192-photo demo set (8 true scenes) this takes the
+    regions' agreement with the scenes (adjusted Rand) from 0.09 on raw CLIP vectors to above 0.7.
     """
     if tagger is None or len(emb) < 3:
         return emb
@@ -83,6 +96,27 @@ def scene_features(emb: np.ndarray, records: list[dict], tagger) -> np.ndarray:
     return np.hstack([z, lz * np.sqrt(z.shape[1] / 3)])
 
 
+def tagger_for(embedder):
+    """The tag vectors only depend on the model, so encode them once per embedder, not per re-sort."""
+    if not hasattr(embedder, "text"):
+        return None
+    if getattr(embedder, "_tagger", None) is None:
+        from .labels import Tagger
+
+        embedder._tagger = Tagger(embedder)
+    return embedder._tagger
+
+
+def _fallback_name(idx: np.ndarray, records: list[dict], moment_ids: list[int], moments_out: list[dict]) -> str:
+    """A name for a region whose setting is unclear: the moment most of it comes from, if there is one."""
+    faces = sum(1 for i in idx if records[i]["faces"]) >= 0.6 * len(idx)
+    top, count = Counter(moment_ids[i] for i in idx).most_common(1)[0]
+    moment = next(m["name"] for m in moments_out if m["id"] == top) if count >= len(idx) / 2 else None
+    if faces:
+        return f"{moment} close-ups" if moment else "close-ups"
+    return f"more {moment}" if moment else "odds and ends"
+
+
 def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=None, dup_threshold: float = 0.92,
             cache_dir: str | Path | None = None, log=print) -> dict:
     out_dir = Path(out_dir)
@@ -94,42 +128,43 @@ def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=
     t0 = time.time()
 
     # ---- per-photo features, cached by content hash ---------------------------------------
-    records, embs, face_embs = [], [], []
-    todo: list[tuple[int, object]] = []
-    seen: set[str] = set()
+    todo: list[tuple[PhotoIn, str]] = []
+    wanted: dict[str, PhotoIn] = {}
     for p in photos:
-        pid = photo_id(p.path)
-        if pid in seen:  # the same file uploaded twice
+        pid = p.pid or photo_id(p.path)
+        if pid in wanted:  # the same file uploaded twice
             continue
-        seen.add(pid)
-        meta, arr, jpg = cache / f"{pid}.json", cache / f"{pid}.npz", cache / f"{pid}.jpg"
-        if meta.exists() and arr.exists() and jpg.exists():
-            rec = json.loads(meta.read_text())
-            z = np.load(arr)
+        wanted[pid] = p
+        if not all((cache / f"{pid}{ext}").exists() for ext in (".npz", ".jpg", ".large.jpg", ".json")):
+            todo.append((p, pid))
+    unreadable: set[str] = set()
+    for k in range(0, len(todo), BATCH):
+        ready = []
+        for p, pid in todo[k : k + BATCH]:
+            try:
+                ready.append((pid, *_features(p, pid, cache, face_analyzer)))
+            except Exception as e:  # one broken file must not take everyone else's photos down with it
+                unreadable.add(pid)
+                log(f"skipped {p.path.name}: {type(e).__name__}: {e}")
+        vecs = embedder.images([img for _, _, img, _ in ready]) if ready else []
+        for (pid, rec, _, fe), v in zip(ready, vecs):
+            np.savez(cache / f"{pid}.npz", clip=v, faces=fe)
+            (cache / f"{pid}.json").write_text(json.dumps(rec))  # last: its presence marks the entry complete
+
+    records, embs, face_embs = [], [], []
+    for pid, p in wanted.items():
+        if pid in unreadable:
+            continue
+        rec = json.loads((cache / f"{pid}.json").read_text())
+        with np.load(cache / f"{pid}.npz") as z:
             embs.append(z["clip"])
             face_embs.append(z["faces"])
-            (thumbs / f"{pid}.jpg").write_bytes(jpg.read_bytes())
-            big = cache / f"{pid}.large.jpg"
-            if big.exists():
-                (out_dir / "large" / f"{pid}.jpg").write_bytes(big.read_bytes())
-        else:
-            rec, img, fe = _features(p, pid, thumbs, face_analyzer)
-            embs.append(None)
-            face_embs.append(fe)
-            todo.append((len(records), img))
-        rec["uploader"] = p.uploader
-        records.append(rec)
-    if todo:
-        new = embedder.images([img for _, img in todo])
-        for (i, _), v in zip(todo, new):
-            embs[i] = v
-            r = records[i]
-            (cache / f"{r['id']}.json").write_text(json.dumps({k: x for k, x in r.items() if k != "uploader"}))
-            np.savez(cache / f"{r['id']}.npz", clip=v, faces=face_embs[i])
-            (cache / f"{r['id']}.jpg").write_bytes((thumbs / f"{r['id']}.jpg").read_bytes())
-            (cache / f"{r['id']}.large.jpg").write_bytes((out_dir / "large" / f"{r['id']}.jpg").read_bytes())
+        _place(cache / f"{pid}.jpg", thumbs / f"{pid}.jpg")
+        _place(cache / f"{pid}.large.jpg", out_dir / "large" / f"{pid}.jpg")
+        records.append({**rec, "file": p.path.name, "uploader": p.uploader})
+    n_new = len(todo) - len(unreadable)
     emb = np.stack(embs).astype(np.float32) if embs else np.zeros((0, 512), np.float32)
-    log(f"features: {len(todo)} new, {len(records) - len(todo)} cached, {time.time() - t0:.1f}s")
+    log(f"features: {n_new} new, {len(records) - n_new} cached, {len(unreadable)} unreadable, {time.time() - t0:.1f}s")
 
     # ---- people ----------------------------------------------------------------------------
     all_faces, face_owner = [], []
@@ -137,18 +172,15 @@ def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=
         for k, (f, e) in enumerate(zip(r["faces"], fe)):
             all_faces.append(Face(box=f["box"], score=f["score"], embedding=e))
             face_owner.append((i, k))
-    n_people = 0
-    if all_faces:
-        from .faces import cluster_people
-
-        n_people = cluster_people(all_faces)
+    n_people = cluster_people(all_faces)
     for f, (i, k) in zip(all_faces, face_owner):
         records[i]["faces"][k]["person"] = f.person
     primary = []
     for r in records:
         known = [f for f in r["faces"] if f.get("person", -1) >= 0]
         primary.append(max(known, key=lambda f: f["box"][2] * f["box"][3])["person"] if known else -1)
-    people_keys = sorted({p for p in primary if p >= 0}) + ([-1] if -1 in primary else [])
+    islands = [p if p >= 0 else UNSURE if r["faces"] else NOBODY for p, r in zip(primary, records)]
+    people_keys = sorted(p for p in set(islands) if p >= 0) + [UNSURE, NOBODY]
 
     # ---- duplicates: the sharpest shot (bonus for faces) represents each group ----------------
     groups = layout.duplicate_groups(emb, dup_threshold)
@@ -162,64 +194,63 @@ def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=
     # ---- layouts -------------------------------------------------------------------------
     times = [datetime.fromisoformat(r["time"]) for r in records]
     moment_ids = timeline.moments(times)
-    people_pos, people_centers = layout.island_layout(primary, order=people_keys)
-    uploader_pos, uploader_centers = layout.island_layout([r["uploader"] for r in records])
-    # ---- Look: scene features, separated named islands --------------------------------------
-    tagger = None
-    if hasattr(embedder, "text") and records:
-        from .labels import Tagger
+    people_pos, people_centers, people_cell = layout.island_layout(islands, order=people_keys, scores=scores)
+    uploader_pos, uploader_centers, uploader_cell = layout.island_layout([r["uploader"] for r in records], scores=scores)
+    time_pos, time_cell = timeline.time_layout(times, moment_ids)
 
-        tagger = Tagger(embedder)
-    scene = scene_features(emb, records, tagger)
-    region_ids = layout.region_clusters(scene)
-    anchor = layout.similarity_layout(scene)
-    if (region_ids >= 0).any():
-        look, region_tops = layout.region_layout(anchor, region_ids, scores)
-    else:
-        look, region_tops = anchor, {}
-
-    pos = {
-        "similarity": look,
-        "people": people_pos,
-        "time": timeline.time_layout(times, moment_ids),
-        "color": color.color_layout([r["signature"] for r in records]),
-        "uploader": uploader_pos,
-    }
-
-    # ---- names: regions and moments, by what each over-indexes on versus the whole dump -------
+    # ---- names: moments and regions, by what each has most of versus the whole dump -----------
+    tagger = tagger_for(embedder) if records else None
     z = tagger.zscores(emb) if tagger else None
+    raw = tagger.affinity(emb) if tagger else None
     moments_out = []
     for m in sorted(set(moment_ids)):
         idx = [i for i in range(len(records)) if moment_ids[i] == m]
-        pts = pos["time"][idx]
+        pts = time_pos[idx]
         moments_out.append({
             "id": m, "start": min(times[i] for i in idx).isoformat(), "end": max(times[i] for i in idx).isoformat(),
-            "count": len(idx), "name": tagger.name_group(z[idx]) if tagger and len(moment_ids) > 1 and len(set(moment_ids)) > 1 else None,
+            "count": len(idx),
+            # with a single moment there is no "rest of the dump" to stand out from
+            "name": tagger.name_group(z[idx], raw[idx]) if tagger and len(set(moment_ids)) > 1 else None,
             # label sits left of the band's first row
             "center": [float(pts[:, 0].min()), float(pts[:, 1].max())], "anchor": "right",
         })
 
-    rids = sorted(set(region_ids.tolist()) - {-1}, key=lambda r: -int((region_ids == r).sum()))
-    names = tagger.name_groups([z[region_ids == r] for r in rids]) if tagger and rids else [f"group {r + 1}" for r in rids]
-    mom_name = {m["id"]: m["name"] for m in moments_out}
-    for k, r in enumerate(rids):
-        idx = np.where(region_ids == r)[0]
-        # A group with no strong setting (close-up faces, say) gets a weak, often wrong tag.
-        # Name it after the moment most of it comes from instead.
-        if tagger and z[idx].mean(0)[tagger.tags.index(names[k])] < WEAK_TAG_Z:
-            top, cnt = Counter(moment_ids[i] for i in idx).most_common(1)[0]
-            base = mom_name.get(top) if cnt >= len(idx) / 2 else None
-            names[k] = f"{base} close-ups" if base else "close-ups"
-    regions = [
-        {"id": int(r), "name": nm, "count": int((region_ids == r).sum()), "center": region_tops[r]}
-        for r, nm in zip(rids, names)
-    ]
+    # ---- Look: scene features -> named regions -> separated islands ----------------------------
+    scene = scene_features(emb, records, tagger)
+    region_ids = layout.region_clusters(scene)
+    names: dict[int, str] = {}
+    if (region_ids >= 0).any():
+        rids = sorted(set(region_ids.tolist()), key=lambda r: -int((region_ids == r).sum()))
+        given = tagger.name_groups([(z[region_ids == r], raw[region_ids == r]) for r in rids]) if tagger else [None] * len(rids)
+        by_name: dict[str, int] = {}
+        for r, name in zip(rids, given):
+            idx = np.where(region_ids == r)[0]
+            name = name or _fallback_name(idx, records, moment_ids, moments_out)
+            if name in by_name:  # two groups we can't tell apart in words are one group to the reader
+                region_ids[idx] = by_name[name]
+            else:
+                by_name[name] = r
+                names[r] = name
+        look, region_tops, look_cell = layout.region_layout(layout.similarity_layout(scene), region_ids, scores)
+    else:
+        look, _, look_cell = layout.region_layout(np.zeros((len(records), 2)), np.zeros(len(records), int), scores)  # too few to split up
+    regions = [{"id": int(r), "name": nm, "count": int((region_ids == r).sum()), "center": region_tops[r]} for r, nm in names.items()]
+
+    color_pos, color_cell = color.color_layout([r["signature"] for r in records])
+    pos = {
+        "similarity": look,
+        "people": people_pos,
+        "time": time_pos,
+        "color": color_pos,
+        "uploader": uploader_pos,
+    }
+
     people = []
     for pid in range(n_people):
         cands = [(f, face_owner[k][0]) for k, f in enumerate(all_faces) if f.person == pid]
         f, owner = max(cands, key=lambda c: c[0].box[2] * c[0].box[3] * c[0].score)
         people.append({"id": pid, "name": f"Person {pid + 1}", "cover_photo": records[owner]["id"], "cover_box": f.box,
-                       "count": sum(1 for p in primary if p == pid), "center": people_centers.get(pid)})
+                       "count": primary.count(pid), "center": people_centers.get(pid)})
 
     out_photos = []
     for i, r in enumerate(records):
@@ -232,19 +263,22 @@ def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=
         })
 
     result = {
-        "version": 2,
+        "version": 3,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "views": list(VIEWS),
+        # how big one photo can be drawn in each view without touching the next
+        "cells": {"similarity": look_cell, "people": people_cell, "time": time_cell, "color": color_cell, "uploader": uploader_cell},
         "photos": out_photos,
         "people": people,
         "regions": regions,
         "uploaders": [{"name": u, "center": c, "count": sum(1 for r in records if r["uploader"] == u)}
                       for u, c in uploader_centers.items()],
         "moments": moments_out,
-        "stats": {"photos": len(records), "faces": len(all_faces), "people": n_people, "new": len(todo),
+        "stats": {"photos": len(records), "faces": len(all_faces), "people": n_people, "new": n_new, "unreadable": len(unreadable),
                   "duplicate_groups": int(len(set(groups.tolist()))), "seconds": round(time.time() - t0, 1)},
     }
     np.save(out_dir / "embeddings.npy", emb)
+    np.save(out_dir / "people.npy", person_centroids(all_faces, n_people))
     (out_dir / "layout.json").write_text(json.dumps(result, indent=1))
     log(f"done in {result['stats']['seconds']}s: {result['stats']}")
     return result

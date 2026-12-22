@@ -2,7 +2,7 @@
 // The map: every photo is one instance of a single instanced quad, textured from a shared atlas.
 // Switching views never touches the DOM: we hand the GPU a "from" and "to" position per photo and
 // the vertex shader tweens them, staggered, so 500 photos move at 60 fps.
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { largeUrl, thumbUrl, type Layout, type MosaicPlan, type Photo, type View } from "@/lib/api";
 
@@ -10,9 +10,17 @@ const ATLAS = 4096;
 const SLOT = 128; // px per thumbnail in the atlas -> 32 x 32 = 1024 photos
 const GRID = ATLAS / SLOT;
 const DURATION = 1.6; // seconds per transition
-// layouts are in [-1, 1]; keep them clear of the header and the view bar
-const FIT_X = 0.82, FIT_Y = 0.74;
+// layouts are in [-1, 1]; leave a margin around them
+const FIT_X = 0.95, FIT_Y = 0.86;
+const MAX_TILE = 0.32; // world units (the window is 2.3 tall), so a five-photo dump isn't five posters
 const UPLOADER_COLORS = ["#ff5d73", "#3ec7ff", "#ffd23f", "#7cff6b", "#c77dff", "#ff9f1c"];
+
+/** "#rrggbb" -> 0..1 values as written. THREE.Color would convert to linear light, but this shader
+ *  mixes and outputs plain sRGB, so that made every tint too dark. */
+const rgb = (hex: string): [number, number, number] => {
+  const v = parseInt(hex.slice(1), 16);
+  return [(v >> 16) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
+};
 
 const vert = /* glsl */ `
   attribute vec2 aFrom; attribute vec2 aTo; attribute float aSlot; attribute float aDelay;
@@ -48,6 +56,7 @@ type Props = {
   highlight: Set<string> | null;
   mosaic: MosaicPlan | null;
   onPick?: (id: string) => void;
+  onName?: (person: number, name: string) => void;
 };
 
 type Mesh = THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
@@ -83,8 +92,35 @@ function islandTop(photos: Photo[], match: (p: Photo) => boolean, key: View): [n
   return [(Math.min(...xs) + Math.max(...xs)) / 2, Math.max(...pts.map((q) => q[1]))];
 }
 
+/** Swap a person's label for a text box; Enter or clicking away saves, Escape puts the label back. */
+function editName(label: HTMLElement, current: string, save: (name: string) => void) {
+  const input = document.createElement("input");
+  input.value = current;
+  input.placeholder = "Who is this?";
+  input.maxLength = 24;
+  input.setAttribute("aria-label", "Name this person");
+  input.className = "pointer-events-auto w-36 border-b border-paper/50 bg-ink/90 font-serif text-lg italic outline-none placeholder:text-muted";
+  let done = false;
+  const finish = (keep: boolean) => {
+    if (done) return;
+    done = true;
+    const name = input.value.trim();
+    if (keep && name && name !== current) label.textContent = name; // show it now, the saved layout follows
+    if (input.isConnected) input.replaceWith(label);
+    if (keep && name !== current) save(name);
+  };
+  input.onkeydown = (e) => {
+    if (e.key === "Enter") finish(true);
+    if (e.key === "Escape") finish(false);
+  };
+  input.onblur = () => finish(input.isConnected); // not when a re-sort removed the box mid-typing
+  label.replaceWith(input);
+  input.focus();
+  input.select();
+}
+
 /** A round crop of one face, cut from the display copy with CSS so no extra image is made. */
-function faceChip(dump: string, photo: Photo, box: number[], px = 34): HTMLDivElement {
+function faceChip(dump: string, photo: Photo, box: number[], px: number): HTMLDivElement {
   const [x, y, w, h] = box;
   const side = Math.max(w, h) * 1.5; // a little room around the face
   const k = px / side;
@@ -99,23 +135,13 @@ function faceChip(dump: string, photo: Photo, box: number[], px = 34): HTMLDivEl
   return chip;
 }
 
-/** Median distance to the nearest neighbour: the cell size of a grid layout. */
-function nearestSpacing(pts: [number, number][]): number {
-  if (pts.length < 2) return 0.2;
-  const nn = pts.map((a, i) => {
-    let best = Infinity;
-    for (let j = 0; j < pts.length; j++) if (j !== i) best = Math.min(best, Math.hypot(a[0] - pts[j][0], a[1] - pts[j][1]));
-    return best;
-  });
-  nn.sort((x, y) => x - y);
-  return nn[Math.floor(nn.length / 2)];
-}
-
-export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick }: Props) {
-  const pickRef = useRef(onPick);
+export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick, onName }: Props) {
+  const pickRef = useRef(onPick), nameRef = useRef(onName);
   useEffect(() => {
     pickRef.current = onPick;
-  }, [onPick]);
+    nameRef.current = onName;
+  }, [onPick, onName]);
+  const [aspect, setAspect] = useState(0); // of the stage once it settles; layouts are fitted to it
   const host = useRef<HTMLDivElement>(null);
   const labelHost = useRef<HTMLDivElement>(null);
   const labels = useRef<Label[]>([]);
@@ -123,7 +149,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.OrthographicCamera;
     atlas: THREE.CanvasTexture; ctx: CanvasRenderingContext2D; slots: Map<string, number>;
     photos: Mesh | null; tiles: Mesh | null; order: string[]; current: Map<string, [number, number]>;
-    clock: THREE.Clock; tStart: number; aspect: number; zoom: number; pan: [number, number];
+    clock: THREE.Clock; tStart: number; aspect: number; zoom: number; pan: [number, number]; home: () => void;
   } | null>(null);
 
   // --- one-time setup ---------------------------------------------------------------------
@@ -148,14 +174,19 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
       renderer, scene, camera, atlas, ctx, slots: new Map<string, number>(), photos: null as Mesh | null, tiles: null as Mesh | null,
       order: [] as string[], current: new Map<string, [number, number]>(), clock: new THREE.Clock(),
       tStart: 0, aspect: 1, zoom: 1, pan: [0, 0] as [number, number],
+      home: () => { st.zoom = 1; st.pan = [0, 0]; applyCamera(); },
     };
     s.current = st;
 
+    let settle: ReturnType<typeof setTimeout> | undefined;
     const resize = () => {
       const w = el.clientWidth, h = el.clientHeight;
+      if (!w || !h) return;
       renderer.setSize(w, h);
       st.aspect = w / h;
       applyCamera();
+      clearTimeout(settle); // the panel slides for half a second: refit once at the end, not every frame
+      settle = setTimeout(() => setAspect(w / h), 120);
     };
     const applyCamera = () => {
       const half = 1.15 / st.zoom;
@@ -167,23 +198,45 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     const ro = new ResizeObserver(resize);
     ro.observe(el);
 
-    // pan + zoom
-    let drag: [number, number] | null = null;
+    // drag to pan, wheel or pinch to zoom around the pointer
+    const pointers = new Map<number, [number, number]>();
     let downAt: [number, number] | null = null;
-    const down = (e: PointerEvent) => {
-      drag = [e.clientX, e.clientY];
-      downAt = [e.clientX, e.clientY];
-    };
-    const move = (e: PointerEvent) => {
-      if (!drag) return;
-      const k = (2.3 / st.zoom) / el.clientHeight;
-      st.pan = [st.pan[0] - (e.clientX - drag[0]) * k, st.pan[1] + (e.clientY - drag[1]) * k];
-      drag = [e.clientX, e.clientY];
+    const zoomAt = (k: number, cx: number, cy: number) => {
+      const r = el.getBoundingClientRect();
+      const nx = ((cx - r.left) / r.width) * 2 - 1, ny = 1 - ((cy - r.top) / r.height) * 2;
+      const before = 1.15 / st.zoom;
+      st.zoom = Math.min(12, Math.max(0.5, st.zoom * k));
+      const d = before - 1.15 / st.zoom;
+      st.pan = [st.pan[0] + nx * st.aspect * d, st.pan[1] + ny * d];
       applyCamera();
     };
+    const down = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      pointers.set(e.pointerId, [e.clientX, e.clientY]);
+      downAt = pointers.size === 1 ? [e.clientX, e.clientY] : null; // a second finger means zoom, not a tap
+    };
+    const move = (e: PointerEvent) => {
+      const was = pointers.get(e.pointerId);
+      if (!was) return;
+      const now: [number, number] = [e.clientX, e.clientY];
+      const other = [...pointers].find(([k]) => k !== e.pointerId)?.[1];
+      if (other) {
+        const d0 = Math.hypot(was[0] - other[0], was[1] - other[1]), d1 = Math.hypot(now[0] - other[0], now[1] - other[1]);
+        if (d0 > 0 && d1 > 0) zoomAt(d1 / d0, (now[0] + other[0]) / 2, (now[1] + other[1]) / 2);
+      }
+      const k = 2.3 / st.zoom / el.clientHeight / pointers.size;
+      st.pan = [st.pan[0] - (now[0] - was[0]) * k, st.pan[1] + (now[1] - was[1]) * k];
+      pointers.set(e.pointerId, now);
+      applyCamera();
+    };
+    const cancel = (e: PointerEvent) => {
+      pointers.delete(e.pointerId);
+      downAt = null;
+    };
     const up = (e: PointerEvent) => {
-      drag = null;
-      if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4 || !st.photos || !pickRef.current) return;
+      const from = pointers.delete(e.pointerId) ? downAt : null;
+      downAt = null;
+      if (!from || Math.hypot(e.clientX - from[0], e.clientY - from[1]) > 4 || !st.photos || !pickRef.current) return;
       if ((st.photos.material.uniforms.uAlpha.value as number) < 0.5) return;
       const r = el.getBoundingClientRect();
       const v = new THREE.Vector3(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1, 0).unproject(camera);
@@ -195,16 +248,15 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
         if (dx < half && dy < half && dx + dy < bestD) { best = i; bestD = dx + dy; }
       }
       if (best >= 0) pickRef.current(st.order[best]);
-      downAt = null;
     };
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
-      st.zoom = Math.min(12, Math.max(0.5, st.zoom * Math.exp(-e.deltaY * 0.0015)));
-      applyCamera();
+      zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
     };
     el.addEventListener("pointerdown", down);
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
     el.addEventListener("wheel", wheel, { passive: false });
 
     let raf = 0;
@@ -217,7 +269,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
       const w = el.clientWidth, h = el.clientHeight, v = new THREE.Vector3();
       for (const l of labels.current) {
         v.set(l.x, l.y, 0).project(camera);
-        const shift = l.el.dataset.anchor === "right" ? "translate(calc(-100% - 14px), -20%)" : "translate(-50%, -50%)";
+        const shift = l.el.dataset.anchor === "right" ? "translate(calc(-100% - 14px), -50%)" : "translate(-50%, calc(-100% - 5px))";
         l.el.style.transform = `translate(${((v.x + 1) / 2) * w}px, ${((1 - v.y) / 2) * h}px) ${shift}`;
         l.el.style.opacity = String(Math.max(0, (t - 0.6) / 0.4));
       }
@@ -229,6 +281,15 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
       ro.disconnect();
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      el.removeEventListener("pointerdown", down);
+      el.removeEventListener("wheel", wheel);
+      clearTimeout(settle);
+      for (const m of [st.photos, st.tiles]) {
+        m?.geometry.dispose();
+        m?.material.dispose();
+      }
+      atlas.dispose();
       renderer.dispose();
       el.removeChild(renderer.domElement);
       s.current = null;
@@ -238,7 +299,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
   // --- photos: (re)build when the layout changes, retarget when the view changes ------------
   useEffect(() => {
     const st = s.current;
-    if (!st || !layout) return;
+    if (!st || !layout || !aspect) return;
     const photos = layout.photos;
     const n = photos.length;
 
@@ -269,7 +330,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     }
 
     if (!st.photos || st.order.length !== n || st.order.some((id, i) => id !== photos[i].id)) {
-      if (st.photos) { st.scene.remove(st.photos); st.photos.geometry.dispose(); }
+      if (st.photos) { st.scene.remove(st.photos); st.photos.geometry.dispose(); st.photos.material.dispose(); }
       st.photos = makeMesh(n, st.atlas);
       st.scene.add(st.photos);
       st.order = photos.map((p) => p.id);
@@ -278,16 +339,12 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     const g = mesh.geometry;
     const key: View = view === "mosaic" ? "similarity" : view;
     const uploaders = layout.uploaders.map((u) => u.name);
-    const tint = new THREE.Color();
-    // Grids (time, color) and islands (look, people, who) keep their shape, so both axes get the
-    // same scale and tiles can grow to fill their cell. Only the mosaic's backdrop stretches.
-    const grid = key === "time" || key === "color";
-    const uniform = view !== "mosaic";
+    // One scale for both axes, so grids stay square and islands stay round: as big as fits, up to MAX_TILE.
+    const unit = layout.cells[key];
     const maxX = Math.max(1e-3, ...photos.map((p) => Math.abs(p.pos[key][0])));
     const maxY = Math.max(1e-3, ...photos.map((p) => Math.abs(p.pos[key][1])));
-    const sx = uniform ? Math.min((st.aspect * FIT_X) / (grid ? 1 : maxX), FIT_Y / maxY) : st.aspect * FIT_X;
-    const sy = uniform ? sx : FIT_Y;
-    const world = photos.map((p) => [p.pos[key][0] * sx, p.pos[key][1] * sy] as [number, number]);
+    const scale = Math.min((aspect * FIT_X) / maxX, FIT_Y / maxY, MAX_TILE / unit);
+    const world = photos.map((p) => [p.pos[key][0] * scale, p.pos[key][1] * scale] as [number, number]);
     photos.forEach((p, i) => {
       const to = world[i];
       const from = nowPos.get(p.id) ?? [0, 0]; // brand-new photos burst out of the middle
@@ -296,15 +353,11 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
       g.getAttribute("aSlot").setX(i, st.slots.get(p.id) ?? 0);
       // stagger along the destination so motion reads as a sweep
       g.getAttribute("aDelay").setX(i, (p.pos[key][0] + 1) / 2 * 0.7 + Math.random() * 0.3);
-      g.getAttribute("aHi").setX(i, highlight ? (highlight.has(p.id) ? 1 : 0) : 1);
-      tint.set(UPLOADER_COLORS[Math.max(0, uploaders.indexOf(p.uploader)) % UPLOADER_COLORS.length]);
-      g.getAttribute("aTint").setXYZ(i, tint.r, tint.g, tint.b);
+      g.getAttribute("aTint").setXYZ(i, ...rgb(UPLOADER_COLORS[Math.max(0, uploaders.indexOf(p.uploader)) % UPLOADER_COLORS.length]));
     });
-    for (const a of ["aFrom", "aTo", "aSlot", "aDelay", "aHi", "aTint"]) g.getAttribute(a).needsUpdate = true;
+    for (const a of ["aFrom", "aTo", "aSlot", "aDelay", "aTint"]) g.getAttribute(a).needsUpdate = true;
     const u = mesh.material.uniforms;
-    const size = uniform ? Math.min(grid ? 1 : 0.22, (grid ? 0.9 : 0.94) * nearestSpacing(world)) : Math.min(0.2, 0.11 * Math.sqrt(120 / Math.max(n, 1)));
-    u.uSize.value = size;
-    u.uDim.value = highlight ? 1 : 0;
+    u.uSize.value = 0.94 * unit * scale;
     u.uTintAmt.value = view === "uploader" ? 0.55 : 0;
     u.uAlpha.value = view === "mosaic" ? 0.0 : 1;
     st.tStart = st.clock.getElapsedTime();
@@ -312,73 +365,91 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     // island labels (people / uploader), drawn as DOM so the text stays crisp
     const box = labelHost.current!;
     box.replaceChildren();
-    const place = (c: [number, number], right?: boolean) => ({ x: c[0] * sx, y: c[1] * sy + (right ? 0 : size * 0.9) });
     const when = (iso: string) => new Date(iso).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" });
     const byId = new Map(photos.map((p) => [p.id, p]));
-    const items = (
-
+    const above = (match: (p: Photo) => boolean) => {
+      const c = islandTop(photos, match, key);
+      return c && ([c[0], c[1] + unit / 2] as [number, number]);
+    };
+    type Item = { text: string; c: [number, number] | null; right?: boolean; person?: Layout["people"][number] };
+    const items: Item[] =
       view === "people"
         ? [
-            ...layout.people.map((p) => {
-              const photo = byId.get(p.cover_photo);
-              return { text: p.name, c: islandTop(photos, (q) => q.person === p.id, key), face: photo && p.cover_box ? { photo, box: p.cover_box } : undefined };
-            }),
-            { text: "no one", c: islandTop(photos, (q) => q.person < 0, key) },
-          ].filter((l) => l.c)
+            ...layout.people.map((p) => ({ text: p.name, c: above((q) => q.person === p.id), person: p })),
+            { text: "not sure who", c: above((q) => q.person < 0 && q.faces.length > 0) },
+            { text: "no faces", c: above((q) => q.person < 0 && !q.faces.length) },
+          ]
         : view === "uploader"
-          ? layout.uploaders.map((u) => ({ text: u.name, c: islandTop(photos, (q) => q.uploader === u.name, key) })).filter((l) => l.c)
+          ? layout.uploaders.map((u) => ({ text: u.name, c: above((q) => q.uploader === u.name) }))
           : view === "similarity"
-            ? (layout.regions ?? []).map((r) => ({ text: r.name, c: r.center }))
+            ? layout.regions.map((r) => ({ text: r.name, c: r.center }))
             : view === "time"
-              ? (layout.moments ?? []).map((m) => ({ text: m.name ? `${m.name}, ${when(m.start)}` : when(m.start), c: m.center, right: true }))
-              : []
-    ) as { text: string; c: [number, number]; right?: boolean; face?: { photo: Photo; box: number[] } }[];
-    labels.current = items.map(({ text, c, right, face }) => {
+              ? layout.moments.map((m) => ({ text: m.name ? `${m.name}, ${when(m.start)}` : when(m.start), c: m.center, right: true }))
+              : [];
+    labels.current = items.flatMap(({ text, c, right, person }) => {
+      if (!c) return [];
       const el = document.createElement("div");
       if (right) el.dataset.anchor = "right";
-      el.className = "absolute left-0 top-0 flex items-center gap-2 whitespace-nowrap font-serif text-lg italic text-paper [text-shadow:0_0_6px_#fbfaf7,0_0_12px_#fbfaf7]";
-      if (face) el.appendChild(faceChip(dump, face.photo, face.box));
-      const span = document.createElement("span");
-      span.textContent = text; // user-provided names: textContent, never innerHTML
-      el.appendChild(span);
+      el.className = "absolute left-0 top-0 flex items-center gap-1 whitespace-nowrap font-serif text-xs italic text-paper md:gap-2 md:text-lg [text-shadow:0_0_6px_#fbfaf7,0_0_12px_#fbfaf7]";
+      const cover = person && byId.get(person.cover_photo);
+      if (cover) el.appendChild(faceChip(dump, cover, person.cover_box, box.clientWidth < 640 ? 20 : 34));
+      const label = document.createElement(person ? "button" : "span");
+      label.textContent = text; // user-provided names: textContent, never innerHTML
+      if (person) {
+        label.className = "pointer-events-auto cursor-text decoration-muted decoration-dotted underline-offset-4 hover:underline";
+        label.title = "Click to name";
+        label.onclick = () => editName(label, person.named ? person.name : "", (name) => nameRef.current?.(person.id, name));
+      }
+      el.appendChild(label);
       box.appendChild(el);
-      return { el, ...place(c, right) };
+      return [{ el, x: (c[0] - (right ? unit / 2 : 0)) * scale, y: c[1] * scale }];
     });
-  }, [dump, layout, view, highlight]);
+  }, [dump, layout, view, aspect]);
+
+  // a new view starts from the whole picture, not from wherever the last one was panned to
+  useEffect(() => s.current?.home(), [view]);
+
+  // search: fade everything that doesn't match, without moving anything
+  useEffect(() => {
+    const st = s.current;
+    if (!st?.photos || !layout) return;
+    const hi = st.photos.geometry.getAttribute("aHi");
+    st.order.forEach((id, i) => hi.setX(i, !highlight || highlight.has(id) ? 1 : 0));
+    hi.needsUpdate = true;
+    st.photos.material.uniforms.uDim.value = highlight ? 1 : 0;
+  }, [highlight, layout, view, aspect]);
 
   // --- mosaic: one tile instance per cell, each flying out of its source photo ---------------
   useEffect(() => {
     const st = s.current;
-    if (!st || !layout) return;
-    if (st.tiles) { st.scene.remove(st.tiles); st.tiles.geometry.dispose(); st.tiles = null; }
+    if (!st || !layout || !aspect) return;
+    if (st.tiles) { st.scene.remove(st.tiles); st.tiles.geometry.dispose(); st.tiles.material.dispose(); st.tiles = null; }
     if (view !== "mosaic" || !mosaic) return;
     const n = mosaic.cells.length;
     const mesh = makeMesh(n, st.atlas);
     const g = mesh.geometry;
     const byId = new Map(layout.photos.map((p) => [p.id, p]));
-    const cell = new THREE.Color();
-    const side = (2 * FIT_Y) / mosaic.rows;
+    const side = Math.min((2 * FIT_Y) / mosaic.rows, (2 * aspect * FIT_X) / mosaic.cols);
     const w0 = -(mosaic.cols * side) / 2, h0 = (mosaic.rows * side) / 2;
     mosaic.cells.forEach((id, i) => {
       const r = Math.floor(i / mosaic.cols), c = i % mosaic.cols;
       const src = byId.get(id)?.pos.similarity ?? [0, 0];
-      g.getAttribute("aFrom").setXY(i, src[0] * st.aspect * FIT_X, src[1] * FIT_Y);
+      g.getAttribute("aFrom").setXY(i, src[0] * FIT_Y, src[1] * FIT_Y);
       g.getAttribute("aTo").setXY(i, w0 + (c + 0.5) * side, h0 - (r + 0.5) * side);
       g.getAttribute("aSlot").setX(i, st.slots.get(id) ?? 0);
       g.getAttribute("aDelay").setX(i, Math.random());
       g.getAttribute("aHi").setX(i, 1);
       // pull each tile toward its cell's color so the picture reads even from a small dump
-      cell.set(mosaic.colors?.[i] ?? "#808080");
-      g.getAttribute("aTint").setXYZ(i, cell.r, cell.g, cell.b);
+      g.getAttribute("aTint").setXYZ(i, ...rgb(mosaic.colors[i]));
     });
     for (const a of ["aFrom", "aTo", "aSlot", "aDelay", "aTint"]) g.getAttribute(a).needsUpdate = true;
-    mesh.material.uniforms.uTintAmt.value = Math.max(0.3, Math.min(0.7, 0.8 - layout.photos.length / 400));
+    mesh.material.uniforms.uTintAmt.value = Math.max(0.4, Math.min(0.75, 1.1 - layout.photos.length / 400));
     mesh.material.uniforms.uSize.value = side * 0.98;
     mesh.material.uniforms.uSpread.value = 0.6;
     st.tiles = mesh;
     st.scene.add(mesh);
     st.tStart = st.clock.getElapsedTime();
-  }, [layout, view, mosaic]);
+  }, [layout, view, mosaic, aspect]);
 
   return (
     <div className="absolute inset-0">

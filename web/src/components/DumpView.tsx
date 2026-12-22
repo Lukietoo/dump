@@ -1,9 +1,9 @@
 "use client";
-import { AnimatePresence, motion } from "framer-motion";
 import dynamic from "next/dynamic";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, VIEWS, type Layout, type MosaicPlan, type Photo, type View } from "@/lib/api";
+import { api, ApiError, VIEWS, type Layout, type MosaicPlan, type Photo, type Status, type View } from "@/lib/api";
+import { groupPhotos, mosaicTarget } from "@/lib/groups";
 import Carousel from "./Carousel";
 import Gallery from "./Gallery";
 import Lightbox from "./Lightbox";
@@ -13,77 +13,111 @@ const PhotoMap = dynamic(() => import("./PhotoMap"), { ssr: false });
 type Display = "map" | "gallery" | "carousel" | "mosaic";
 const DISPLAYS: [Display, string][] = [["map", "Map"], ["gallery", "Gallery"], ["carousel", "Carousel"], ["mosaic", "Mosaic"]];
 const SORT_LABEL: Record<View, string> = { similarity: "Look", people: "People", time: "Time", color: "Color", uploader: "Who shot it" };
+const AUTOPLAY: [Display, View][] = [...VIEWS.map((v): [Display, View] => ["map", v]), ["mosaic", "similarity"]];
 const AUTOPLAY_MS = 5000;
+const UPLOAD_BATCH = 12; // photos per request, so a big camera roll shows progress and sorts as it arrives
+const MOSAIC_MIN = 10;
 
 export default function DumpView() {
   const { id } = useParams<{ id: string }>();
   const [layout, setLayout] = useState<Layout | null>(null);
-  const [status, setStatus] = useState({ photos: 0, processing: false, version: 0 });
+  const [status, setStatus] = useState<Status>({ photos: 0, sorted: 0, processing: false, version: 0, error: null });
+  const [link, setLink] = useState<"ok" | "missing" | "offline">("ok");
   const [display, setDisplay] = useState<Display>("map");
   const [sort, setSort] = useState<View>("similarity");
-  const [panel, setPanel] = useState(true);
+  const [panel, setPanel] = useState<boolean | null>(null); // null: open on wide screens, closed on phones
   const [playing, setPlaying] = useState(true);
   const [mosaic, setMosaic] = useState<MosaicPlan | null>(null);
+  const [query, setQuery] = useState("");
   const [hits, setHits] = useState<Set<string> | null>(null);
   const [open, setOpen] = useState<Photo | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [sending, setSending] = useState<{ done: number; total: number } | null>(null);
+  const [note, setNote] = useState("");
   const [copied, setCopied] = useState(false);
   const version = useRef(-1);
   const fileInput = useRef<HTMLInputElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
+  const ready = !!layout;
 
   useEffect(() => {
     if (nameInput.current) nameInput.current.value = localStorage.getItem("dump:name") ?? "";
   }, []);
 
   // poll; pull a fresh layout whenever the worker finishes a sort
-  useEffect(() => {
-    let live = true;
-    const tick = async () => {
-      try {
-        const st = await api.status(id);
-        if (!live) return;
-        setStatus(st);
-        if (st.version > 0 && st.version !== version.current) {
-          version.current = st.version;
-          setLayout(await api.layout(id));
-        }
-      } catch {}
-    };
-    tick();
-    const t = setInterval(tick, 2000);
-    return () => { live = false; clearInterval(t); };
+  const refresh = useCallback(async () => {
+    try {
+      const st = await api.status(id);
+      setStatus(st);
+      if (st.version > 0 && st.version !== version.current) {
+        const next = await api.layout(id);
+        version.current = st.version; // only once it's here, so a failed load is retried
+        setLayout(next);
+      }
+      setLink("ok");
+    } catch (e) {
+      setLink(e instanceof ApiError && e.status === 404 ? "missing" : "offline");
+    }
   }, [id]);
 
-  // mosaic target: the best shot with the most faces
   useEffect(() => {
-    if (!layout || layout.photos.length < 10) return;
-    const target = [...layout.photos].filter((p) => p.is_best).sort((a, b) => b.faces.length - a.faces.length || b.score - a.score)[0];
-    if (target) api.mosaic(id, target.id, 44).then(setMosaic).catch(() => setMosaic(null));
+    let live = true;
+    let t: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      await refresh();
+      if (live) t = setTimeout(tick, 2000); // after the answer, so slow replies can't pile up or overtake
+    };
+    tick();
+    return () => { live = false; clearTimeout(t); };
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!layout || layout.photos.length < MOSAIC_MIN) return;
+    const target = mosaicTarget(layout);
+    if (!target) return;
+    let live = true;
+    api.mosaic(id, target.id, 64).then((m) => live && setMosaic(m), () => live && setMosaic(null));
+    return () => { live = false; };
   }, [id, layout]);
+
+  // search as you type, and again when new photos land; a slow old answer never replaces a newer one
+  useEffect(() => {
+    const q = query.trim();
+    if (!q || !layout) return;
+    let live = true;
+    const t = setTimeout(async () => {
+      try {
+        const res = await api.search(id, q);
+        if (live) setHits(new Set(res.map((r) => r.id)));
+      } catch {
+        if (live) setHits(null);
+      }
+    }, 250);
+    return () => { live = false; clearTimeout(t); };
+  }, [id, query, layout]);
+  const shown = query.trim() ? hits : null;
 
   // auto-play walks the map through every sort, then the mosaic; any choice by hand stops it
   useEffect(() => {
-    if (!playing || !layout) return;
-    const seq: [Display, View][] = [...VIEWS.map((v) => ["map", v] as [Display, View]), ["mosaic", "similarity"]];
+    if (!playing || !ready) return;
     let k = 0;
     const t = setInterval(() => {
-      k = (k + 1) % seq.length;
-      setDisplay(seq[k][0]);
-      setSort(seq[k][1]);
+      k = (k + 1) % AUTOPLAY.length;
+      setDisplay(AUTOPLAY[k][0]);
+      setSort(AUTOPLAY[k][1]);
     }, AUTOPLAY_MS);
     return () => clearInterval(t);
-  }, [playing, layout]);
+  }, [playing, ready]);
 
   // "\" toggles the panel
+  const togglePanel = useCallback(() => setPanel((p) => !(p ?? window.matchMedia("(min-width: 768px)").matches)), []);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).tagName === "INPUT") return;
-      if (e.key === "\\") setPanel((p) => !p);
+      if (e.key === "\\") togglePanel();
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, []);
+  }, [togglePanel]);
 
   const choose = (d: Display, s?: View) => {
     setPlaying(false);
@@ -91,57 +125,101 @@ export default function DumpView() {
     if (s) setSort(s);
   };
 
-  const upload = async (files: FileList | null) => {
-    if (!files?.length) return;
-    setBusy(true);
+  const upload = async (list: FileList | null) => {
+    const files = Array.from(list ?? []);
+    if (fileInput.current) fileInput.current.value = ""; // so picking the same photos again still counts
+    if (!files.length) return;
     const who = nameInput.current?.value.trim() || "you";
     localStorage.setItem("dump:name", who);
-    try { await api.upload(id, who, Array.from(files)); } finally { setBusy(false); }
+    setNote("");
+    let skipped = 0;
+    try {
+      for (let k = 0; k < files.length; k += UPLOAD_BATCH) {
+        setSending({ done: k, total: files.length });
+        skipped += (await api.upload(id, who, files.slice(k, k + UPLOAD_BATCH))).skipped;
+      }
+      if (skipped) setNote(`Skipped ${count(skipped, "file that isn't a photo", "files that aren't photos")}.`);
+    } catch {
+      setNote("Upload stopped. Add the same photos again to finish, none will double up.");
+    } finally {
+      setSending(null);
+    }
   };
 
-  const search = async (q: string) => {
-    if (!q.trim()) return setHits(null);
-    const res = await api.search(id, q);
-    setHits(new Set(res.slice(0, 12).map((r) => r.id)));
+  const rename = useCallback(async (person: number, name: string) => {
+    try {
+      await api.namePerson(id, person, name);
+      await refresh();
+    } catch {
+      setNote("Couldn't save that name.");
+    }
+  }, [id, refresh]);
+
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setNote("Couldn't copy. The link is in the address bar.");
+    }
   };
 
   const byId = useMemo(() => new Map(layout?.photos.map((p) => [p.id, p]) ?? []), [layout]);
-  const pick = useCallback((pid: string) => setOpen(byId.get(pid) ?? null), [byId]);
+  const show = useCallback((p: Photo | null) => {
+    setPlaying(false);
+    setOpen(p);
+  }, []);
+  const pick = useCallback((pid: string) => show(byId.get(pid) ?? null), [byId, show]);
   const step = useCallback((dir: 1 | -1) => {
     if (!layout) return;
+    const list = groupPhotos(layout, sort).flatMap((g) => g.photos); // the order on screen
     setOpen((cur) => {
-      if (!cur) return cur;
-      const list = [...layout.photos].sort((a, b) => a.time.localeCompare(b.time));
-      const k = list.findIndex((p) => p.id === cur.id);
-      return list[(k + dir + list.length) % list.length];
+      const k = list.findIndex((p) => p.id === cur?.id);
+      return k < 0 ? cur : list[(k + dir + list.length) % list.length];
     });
-  }, [layout]);
+  }, [layout, sort]);
 
-  const range = layout?.moments.length
-    ? `${fmtDay(layout.moments[0].start)} to ${fmtDay(layout.moments[layout.moments.length - 1].end)}`
-    : "";
+  const days = layout?.moments.length ? [layout.moments[0].start, layout.moments[layout.moments.length - 1].end].map(fmtDay) : [];
+  const unreadable = layout?.stats.unreadable ?? 0;
+  const lines = [
+    layout
+      ? `${count(layout.photos.length, "photo")}, ${count(layout.stats.people, "person", "people")}, ${layout.uploaders.length} of you`
+      : count(status.photos, "photo"),
+    [...new Set(days)].join(" to "),
+    !layout ? ""
+      : link === "offline" ? "can't reach the worker, retrying…"
+      : status.error ? "the last sort failed, add photos to retry"
+      : status.processing ? "sorting new photos…"
+      : unreadable ? `${count(unreadable, "file")} couldn't be read` : "",
+  ].filter(Boolean);
+  const [title, text] =
+    link === "missing" ? ["No dump here.", "Check the link, or start a new one."]
+    : link === "offline" ? ["Can't reach the worker.", "Trying again every few seconds."]
+    : status.error ? ["Sorting failed.", "Add photos again to retry."]
+    : status.photos || sending ? ["Sorting…", "The first photos show up in a few seconds."]
+    : ["Nothing here yet.", "Add photos from the panel. Anyone with the link can add theirs."];
+
+  const stageLeft = panel === false ? "left-0" : "left-0 md:left-64";
+  const panelPos = panel === null ? "max-md:-translate-x-full max-md:invisible" : panel ? "" : "-translate-x-full invisible";
 
   return (
     <main className="fixed inset-0 overflow-hidden bg-ink text-paper">
       {/* stage */}
-      <div className={`absolute inset-y-0 right-0 transition-[left] duration-500 ease-out ${panel ? "left-0 md:left-64" : "left-0"}`}>
+      <div className={`absolute inset-y-0 right-0 transition-[left] duration-500 ease-out ${stageLeft}`}>
         {(display === "map" || display === "mosaic") && (
-          <PhotoMap dump={id} layout={layout} view={display === "mosaic" ? "mosaic" : sort} highlight={hits} mosaic={mosaic} onPick={pick} />
+          <PhotoMap dump={id} layout={layout} view={display === "mosaic" ? "mosaic" : sort} highlight={shown} mosaic={mosaic} onPick={pick} onName={rename} />
         )}
-        {layout && display === "gallery" && <Gallery dump={id} layout={layout} sort={sort} highlight={hits} onOpen={setOpen} />}
+        {layout && display === "gallery" && <Gallery dump={id} layout={layout} sort={sort} highlight={shown} onOpen={show} />}
         {layout && display === "carousel" && <Carousel dump={id} layout={layout} sort={sort} />}
-        {!layout && (
-          <div className="absolute inset-0 grid place-items-center text-center">
-            <div>
-              <p className="font-serif text-4xl italic">{status.photos ? "Sorting…" : "Nothing here yet."}</p>
-              <p className="mt-2 text-sm text-muted">Add photos from the panel. Anyone with the link can add theirs.</p>
-            </div>
-          </div>
+        {layout && display === "mosaic" && layout.photos.length < MOSAIC_MIN && (
+          <Message title="Not enough photos yet." text={`A mosaic needs at least ${MOSAIC_MIN}.`} />
         )}
+        {!layout && <Message title={title} text={text} />}
       </div>
 
       {/* panel toggle, always reachable */}
-      <button onClick={() => setPanel((p) => !p)} aria-label={panel ? "Hide panel" : "Show panel"} title="Toggle panel ( \\ )"
+      <button onClick={togglePanel} aria-label="Toggle panel" title="Toggle panel ( \ )"
         className="absolute left-4 top-4 z-30 grid h-8 w-8 place-items-center text-paper/70 transition hover:text-paper">
         <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.4">
           <rect x="2" y="3" width="14" height="12" rx="1.5" />
@@ -149,71 +227,82 @@ export default function DumpView() {
         </svg>
       </button>
 
-      {/* the panel: every control lives here */}
-      <AnimatePresence initial={false}>
-        {panel && (
-          <motion.aside key="panel" initial={{ x: -260, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: -260, opacity: 0 }}
-            transition={{ type: "spring", stiffness: 320, damping: 34 }}
-            className="absolute inset-y-0 left-0 z-20 flex w-64 flex-col border-r border-line bg-ink/95 px-6 pb-6 pt-16 backdrop-blur">
-            <h1 className="font-serif text-4xl leading-none">dump.</h1>
-            <p className="mt-2 text-xs leading-relaxed text-muted">
-              {status.photos} photos{layout ? `, ${layout.stats.people} people, ${layout.uploaders.length} of you` : ""}
-              {range && <><br />{range}</>}
-              {status.processing && <><br />sorting new photos…</>}
-            </p>
+      {/* the panel: every control lives here. Hidden, it stays mounted, so a typed name or search isn't lost */}
+      <aside className={`no-scrollbar absolute inset-y-0 left-0 z-20 flex w-64 flex-col overflow-y-auto border-r border-line bg-ink/95 px-6 pb-6 pt-16 backdrop-blur [@media(max-height:720px)]:pt-12 transition-[transform,visibility] duration-500 ease-out ${panelPos}`}>
+        <h1 className="font-serif text-4xl leading-none">dump.</h1>
+        <p className="mt-2 text-xs leading-relaxed text-muted">
+          {lines.map((l) => <span key={l} className="block">{l}</span>)}
+        </p>
 
-            <nav className="mt-8 space-y-0.5">
-              {DISPLAYS.map(([d, label]) => (
-                <Item key={d} active={display === d} onClick={() => choose(d)}>{label}</Item>
-              ))}
-            </nav>
+        <nav className="mt-8 space-y-0.5 [@media(max-height:720px)]:mt-4">
+          {DISPLAYS.map(([d, label]) => (
+            <Item key={d} active={display === d} onClick={() => choose(d)}>{label}</Item>
+          ))}
+        </nav>
 
-            {display !== "mosaic" && (
-              <div className="mt-7">
-                <p className="mb-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-muted">Sort by</p>
-                {VIEWS.map((v) => (
-                  <Item key={v} small active={sort === v} onClick={() => choose(display, v)}>{SORT_LABEL[v]}</Item>
-                ))}
-              </div>
-            )}
-
-            <input placeholder="Find a photo…" onChange={(e) => search(e.target.value)}
-              className="mt-7 border-b border-line bg-transparent pb-1.5 text-sm outline-none placeholder:text-muted focus:border-paper/50" />
-
-            <div className="mt-auto space-y-3 text-sm">
-              {playing && layout && (
-                <button onClick={() => setPlaying(false)} className="block text-xs text-muted hover:text-paper">
-                  ● playing through every view · stop
-                </button>
-              )}
-              <input ref={nameInput} placeholder="Your name"
-                className="w-full border-b border-line bg-transparent pb-1.5 outline-none placeholder:text-muted focus:border-paper/50" />
-              <button onClick={() => fileInput.current?.click()} disabled={busy}
-                className="w-full bg-paper py-2 text-ink transition hover:opacity-85 disabled:opacity-50">
-                {busy ? "Uploading…" : "Add photos"}
-              </button>
-              <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => upload(e.target.files)} />
-              <button onClick={() => { navigator.clipboard.writeText(window.location.href); setCopied(true); setTimeout(() => setCopied(false), 1500); }}
-                className="w-full text-left text-xs text-muted hover:text-paper">
-                {copied ? "Link copied" : "Copy invite link"}
-              </button>
-            </div>
-          </motion.aside>
+        {display !== "mosaic" && (
+          <div className="mt-7 [@media(max-height:720px)]:mt-4">
+            <p className="mb-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-muted">Sort by</p>
+            {VIEWS.map((v) => (
+              <Item key={v} small active={sort === v} onClick={() => choose(display, v)}>{SORT_LABEL[v]}</Item>
+            ))}
+          </div>
         )}
-      </AnimatePresence>
+
+        <input placeholder="Find a photo…" aria-label="Find a photo" value={query}
+          onChange={(e) => {
+            setPlaying(false);
+            setQuery(e.target.value);
+            if (!e.target.value.trim()) setHits(null);
+          }}
+          className="mt-7 border-b [@media(max-height:720px)]:mt-4 border-line bg-transparent pb-1.5 text-sm outline-none placeholder:text-muted focus:border-paper/50" />
+        {shown?.size === 0 && <p className="mt-1.5 text-xs text-muted">Nothing like that in here.</p>}
+
+        <div className="mt-auto space-y-3 pt-6 text-sm [@media(max-height:720px)]:space-y-2 [@media(max-height:720px)]:pt-3">
+          {playing && layout && (
+            <button onClick={() => setPlaying(false)} className="block text-xs text-muted hover:text-paper">
+              ● playing through every view · stop
+            </button>
+          )}
+          {note && <p role="status" className="text-xs text-muted">{note}</p>}
+          <input ref={nameInput} placeholder="Your name" aria-label="Your name" maxLength={20}
+            className="w-full border-b border-line bg-transparent pb-1.5 outline-none placeholder:text-muted focus:border-paper/50" />
+          <button onClick={() => fileInput.current?.click()} disabled={!!sending || link === "missing"}
+            className="w-full bg-paper py-2 text-ink transition hover:opacity-85 disabled:opacity-50">
+            {sending ? `Uploading ${sending.done} of ${sending.total}…` : "Add photos"}
+          </button>
+          <input ref={fileInput} type="file" accept="image/*,.heic,.heif" multiple hidden onChange={(e) => upload(e.target.files)} />
+          <button onClick={copyLink} className="w-full text-left text-xs text-muted hover:text-paper">
+            {copied ? "Link copied" : "Copy invite link"}
+          </button>
+        </div>
+      </aside>
 
       {layout && <Lightbox dump={id} layout={layout} photo={open} onClose={() => setOpen(null)} onStep={step} />}
     </main>
   );
 }
 
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
 function fmtDay(iso: string) {
   return new Date(iso).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric" });
 }
 
+function Message({ title, text }: { title: string; text: string }) {
+  return (
+    <div className="pointer-events-none absolute inset-0 grid place-items-center px-6 text-center">
+      <div>
+        <p className="font-serif text-4xl italic">{title}</p>
+        <p className="mt-2 text-sm text-muted">{text}</p>
+      </div>
+    </div>
+  );
+}
+
 function Item({ active, small, onClick, children }: { active: boolean; small?: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
-    <button onClick={onClick}
+    <button onClick={onClick} aria-pressed={active}
       className={`group flex w-full items-center gap-2 py-0.5 text-left transition ${small ? "text-sm" : "font-serif text-2xl"} ${active ? "text-paper" : "text-muted hover:text-paper"}`}>
       <span className={`h-px transition-all ${active ? "w-4 bg-paper" : "w-0 bg-muted group-hover:w-2"}`} />
       {children}

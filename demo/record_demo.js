@@ -82,7 +82,7 @@ const OVERLAY = () => {
   const btn = (name) => page.getByRole("button", { name, exact: true });
   const status = async (id) => (await fetch(`${API}/dumps/${id}/status`)).json();
   // real waiting only: the app's 2 s poll runs on the fake clock, so the new layout arrives on camera
-  const waitSorted = async (id, version) => { for (;;) { const s = await status(id); if (s.version >= version && !s.processing) return; await page.waitForTimeout(1000); } };
+  const waitSorted = async (id, photos) => { for (;;) { const s = await status(id); if (s.sorted === photos && !s.processing) return; await page.waitForTimeout(500); } };
 
   // ---- 1. title cards over the landing page ---------------------------------------------
   await page.goto(WEB);
@@ -107,13 +107,16 @@ const OVERLAY = () => {
 
   // ---- 3. three uploads, live re-sorting -------------------------------------------------
   const name = page.getByPlaceholder("Your name");
-  const upload = async (who, v) => {
+  let total = 0;
+  const upload = async (who) => {
     await point(name, 0.5); await name.fill(who); await film(0.3);
     await point(btn("Add photos"), 0.5);
-    await page.setInputFiles('input[type="file"]', files(who));
-    await waitSorted(id, v);
+    const mine = files(who);
+    await page.setInputFiles('input[type="file"]', mine);
+    await waitSorted(id, (total += mine.length));
+    await btn("Add photos").waitFor();
   };
-  await upload("alex", 1);
+  await upload("alex");
   await film(3.2);                                     // photos burst onto the map
   // autoplay starts when the first sort lands; stop it so the camera is in charge
   const stop = page.getByRole("button", { name: /playing through every view/ });
@@ -121,15 +124,15 @@ const OVERLAY = () => {
   await stop.click();
   await page.getByRole("button", { name: /playing through every view/ }).waitFor({ state: "detached", timeout: 15000 });
   await demo("cap", "Every upload re-sorts the whole dump, live.");
-  await upload("sam", 2);
+  await upload("sam");
   await film(2.6);
-  await upload("jordan", 3);
+  await upload("jordan");
   await film(2.8);
 
   // ---- 4. the five sorts ---------------------------------------------------------------
   const sorts = [
     ["Look", "Grouped by what's in the shot, and named for it.", 4],
-    ["People", "Face clustering finds everyone. No tagging.", 3.8],
+    ["People", "Faces grouped by person. No tagging.", 3.2],
     ["Time", "Moments split and named on their own.", 3.8],
     ["Color", "Or line the whole trip up by color.", 3.4],
     ["Who shot it", "And see who took what.", 3.2],
@@ -137,6 +140,16 @@ const OVERLAY = () => {
   for (const [label, caption, secs] of sorts) {
     await demo("capOff"); await press(btn(label), 0.55);
     await demo("cap", caption); await film(secs);
+    if (label === "People") {
+      await demo("cap", "Name a face once, and it sticks.");
+      for (const [person, called] of [["Person 1", "Diego"], ["Person 2", "Leo"]]) {
+        await press(btn(person), 0.6);
+        const box = page.getByLabel("Name this person");
+        for (let k = 1; k <= called.length; k++) { await box.fill(called.slice(0, k)); await film(0.1); }
+        await box.press("Enter"); await film(0.5);
+      }
+      await film(0.8);
+    }
   }
 
   // ---- 5. search -------------------------------------------------------------------------

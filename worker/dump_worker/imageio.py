@@ -6,9 +6,12 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
+import pillow_heif
 from PIL import Image, ImageOps
 
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".bmp"}
+pillow_heif.register_heif_opener()  # iPhones shoot HEIC and Pillow can't open it alone
+
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".bmp"}
 
 # EXIF tag ids
 _DATETIME_ORIGINAL = 36867
@@ -38,7 +41,7 @@ def capture_time(path: str | Path) -> tuple[datetime, bool]:
         raw = exif.get_ifd(_EXIF_IFD).get(_DATETIME_ORIGINAL) or exif.get(_DATETIME)
         if raw:
             return datetime.strptime(str(raw).strip("\x00 "), "%Y:%m:%d %H:%M:%S"), True
-    except (OSError, ValueError):
+    except Exception:  # cameras and editors write all kinds of broken EXIF; the photo is still fine
         pass
     return datetime.fromtimestamp(os.path.getmtime(path)), False
 
@@ -59,3 +62,8 @@ def save_large(img: Image.Image, out: str | Path, side: int = 1280) -> None:
     big = img.copy()
     big.thumbnail((side, side), Image.LANCZOS)
     big.save(out, quality=86)
+
+
+def slide(img: Image.Image, size: tuple[int, int] = (1080, 1350)) -> Image.Image:
+    """Center-crop to one 4:5 carousel slide, the same crop the browser shows."""
+    return ImageOps.fit(img, size, Image.LANCZOS)
