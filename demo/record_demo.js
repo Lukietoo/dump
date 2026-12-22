@@ -9,10 +9,11 @@ const path = require("path");
 
 const [PHOTOS, FRAMES] = process.argv.slice(2);
 const API = "http://localhost:8000", WEB = "http://localhost:3000";
-const W = 1440, H = 810, FPS = 30; // a laptop-sized window, captured at 4/3 so frames are 1920 x 1080 and text stays readable
+const W = 1440, H = 810, FPS = Number(process.env.FPS || 30); // a laptop-sized window, captured at 4/3 so frames are 1920 x 1080 and text stays readable
 const files = (who) => fs.readdirSync(path.join(PHOTOS, who)).filter((f) => f.endsWith(".jpg")).sort().map((f) => path.join(PHOTOS, who, f));
 
-// overlay: title cards, lower-third captions and a cursor, animated off the page's (fake) clock
+// overlay: title cards, captions and a cursor, animated off the page's (fake) clock. Captions get their
+// own strip under the app, so they never cover a photo.
 const OVERLAY = () => {
   if (window.__demo) return; // client-side navigation keeps the document: inject once
   const css = document.createElement("style");
@@ -21,14 +22,19 @@ const OVERLAY = () => {
     #demo-card h1{font-family:var(--font-serif),serif;font-size:104px;line-height:1;margin:0;letter-spacing:-1px}
     #demo-card p{font-family:var(--font-geist-sans),sans-serif;font-size:27px;color:#6f6a61;margin:22px 0 0;max-width:1000px;line-height:1.3}
     #demo-card small{font-family:var(--font-geist-mono),monospace;font-size:15px;color:#6f6a61;margin-top:32px;letter-spacing:.08em;text-transform:uppercase}
-    #demo-cap{position:fixed;left:calc(50% + 128px);bottom:28px;transform:translateX(-50%);z-index:9997;background:#1a1916;color:#fbfaf7;font-family:var(--font-geist-sans),sans-serif;font-size:22px;padding:11px 21px;border-radius:999px;opacity:0;white-space:nowrap;pointer-events:none;box-shadow:0 10px 30px rgba(0,0,0,.18)}
+    main.fixed,div.fixed.inset-0{bottom:68px!important}
+    #demo-strip{position:fixed;inset:auto 0 0;height:68px;z-index:9997;display:none;align-items:center;justify-content:center;background:#fbfaf7;color:#1a1916;border-top:1px solid #e7e3db;pointer-events:none}
+    body:has(main.fixed) #demo-strip{display:flex}
+    #demo-cap{font-family:var(--font-geist-sans),sans-serif;font-size:25px;letter-spacing:-.01em;opacity:0;white-space:nowrap}
     #demo-cur{position:fixed;left:0;top:0;z-index:9999;pointer-events:none;width:28px;height:28px;transform:translate(-4px,-2px)}`;
   document.head.appendChild(css);
   const card = Object.assign(document.createElement("div"), { id: "demo-card" });
   const cap = Object.assign(document.createElement("div"), { id: "demo-cap" });
   const cur = Object.assign(document.createElement("div"), { id: "demo-cur" });
   cur.innerHTML = '<svg viewBox="0 0 24 24" width="28" height="28"><path d="M3 2l7 19 2.6-7.6L20 11z" fill="#1a1916" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>';
-  document.body.append(card, cap, cur);
+  const strip = Object.assign(document.createElement("div"), { id: "demo-strip" });
+  strip.append(cap);
+  document.body.append(card, strip, cur);
   const st = { card: [0, 0, 0], cap: [0, 0, 0], cur: { x: W0(), y: H0(), fx: 0, fy: 0, tx: 0, ty: 0, t0: 0, t1: 0 } };
   function W0() { return innerWidth * 0.62; } function H0() { return innerHeight * 0.55; }
   const fade = (el, s, now) => { const [on, t0, dur] = s; const k = Math.min(1, (now - t0) / dur); el.style.opacity = String(on ? k : 1 - k); };

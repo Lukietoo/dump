@@ -11,7 +11,7 @@ const SLOT = 128; // px per thumbnail in the atlas -> 32 x 32 = 1024 photos
 const GRID = ATLAS / SLOT;
 const DURATION = 1.6; // seconds per transition
 // layouts are in [-1, 1]; leave a margin around them
-const FIT_X = 0.95, FIT_Y = 0.8;
+const FIT_X = 0.95, FIT_Y = 0.86;
 const MAX_TILE = 0.32; // world units (the window is 2.3 tall), so a five-photo dump isn't five posters
 const UPLOADER_COLORS = ["#ff5d73", "#3ec7ff", "#ffd23f", "#7cff6b", "#c77dff", "#ff9f1c"];
 
