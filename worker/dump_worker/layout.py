@@ -118,13 +118,56 @@ def thumb_spacing(n: int) -> float:
     return float(np.clip(1.6 / np.sqrt(max(n, 1)), 0.05, 0.24))
 
 
-def region_clusters(emb: np.ndarray, k: int | None = None) -> np.ndarray:
-    """Group photos into look-alike regions for labelling. K-means on the CLIP vectors themselves:
-    the 2D map is decluttered, so density there no longer marks where one scene ends."""
-    n = len(emb)
+def region_clusters(feats: np.ndarray, k: int | None = None) -> np.ndarray:
+    """Group photos into regions for the Look view. K-means on scene features (see pipeline)."""
+    n = len(feats)
     if n < 8:
         return np.full(n, -1)
     from sklearn.cluster import KMeans
 
     k = k or int(np.clip(round(np.sqrt(n / 3)), 2, 12))
-    return KMeans(n_clusters=k, n_init=4, random_state=0).fit_predict(emb)
+    return KMeans(n_clusters=k, n_init=10, random_state=0).fit_predict(feats)
+
+
+def region_layout(anchor_xy: np.ndarray, region_ids: np.ndarray, scores: list[float]) -> tuple[np.ndarray, dict]:
+    """Separated islands, one per region: each a sunflower of its photos (best shot in the middle),
+    placed where that region sits on the UMAP map, then pushed apart until no two islands touch.
+
+    Returns positions in [-1, 1] and {region: [cx, top_y]} for labels.
+    """
+    n = len(region_ids)
+    pos = np.zeros((n, 2))
+    keys = sorted(set(region_ids.tolist()))
+    if n == 0:
+        return pos, {}
+    spacing = 1.0
+    radius = {r: spacing * np.sqrt((region_ids == r).sum() + 0.5) + spacing for r in keys}
+    centers = np.array([anchor_xy[region_ids == r].mean(0) for r in keys], np.float64)
+    # scale anchors up to island units, then relax overlaps between circles
+    centers *= sum(radius.values()) / max(len(keys), 1) * 2.2
+    rad = np.array([radius[r] for r in keys])
+    for _ in range(300):
+        moved = False
+        for a in range(len(keys)):
+            for b in range(a + 1, len(keys)):
+                d = centers[b] - centers[a]
+                dist = np.linalg.norm(d) + 1e-9
+                need = rad[a] + rad[b] + 0.8 * spacing
+                if dist < need:
+                    push = (need - dist) / 2 * d / dist
+                    centers[a] -= push
+                    centers[b] += push
+                    moved = True
+        if not moved:
+            break
+    tops = {}
+    for r, c in zip(keys, centers):
+        idx = np.where(region_ids == r)[0]
+        idx = idx[np.argsort([-scores[i] for i in idx])]
+        pos[idx] = spiral(len(idx), c, spacing)
+        tops[r] = [float(c[0]), float(pos[idx][:, 1].max() + spacing * 1.2)]
+    shift = (pos.max(0) + pos.min(0)) / 2
+    scale = 0.95 / (np.abs(pos - shift).max() or 1.0)
+    pos = (pos - shift) * scale
+    tops = {r: [(v[0] - shift[0]) * scale, (v[1] - shift[1]) * scale] for r, v in tops.items()}
+    return pos, tops

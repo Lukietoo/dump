@@ -14,10 +14,32 @@ TAGS = [
 ]
 
 
+# tags that describe who is in a shot rather than where it was taken; fine as features, poor as names
+PEOPLE_TAGS = {"selfies", "group photo", "portraits", "friends laughing"}
+
+
 class Tagger:
     def __init__(self, embedder, tags: list[str] = TAGS):
         self.tags = tags
         self.vecs = np.stack([embedder.text(f"a photo of {t}") for t in tags])
+
+    def zscores(self, emb: np.ndarray) -> np.ndarray:
+        """Per-photo tag affinities, standardized across this dump: "more beach than the rest of the dump".
+
+        Raw CLIP vectors mostly encode who is in the frame; these scores encode the setting, which
+        is what a person means by "these look alike" when sorting a trip.
+        """
+        s = emb @ self.vecs.T
+        return (s - s.mean(0)) / (s.std(0) + 1e-6)
+
+    def name_group(self, z: np.ndarray, exclude: set[str] | None = None) -> str:
+        """Name a group by the tag it over-indexes on most, versus the whole dump."""
+        order = np.argsort(-z.mean(0))
+        for i in order:
+            t = self.tags[i]
+            if t not in PEOPLE_TAGS and not (exclude and t in exclude):
+                return t
+        return self.tags[order[0]]
 
     def name(self, emb: np.ndarray, exclude: set[str] | None = None) -> str:
         """Best tag for a set of photo embeddings (their mean direction)."""

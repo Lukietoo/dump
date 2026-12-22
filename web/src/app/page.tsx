@@ -32,7 +32,7 @@ export default function Home() {
           it was taken, what it looks like, and its colors.
         </p>
         <button onClick={start} disabled={busy}
-          className="mt-10 bg-paper px-6 py-3 text-ink transition hover:bg-white disabled:opacity-50">
+          className="mt-10 bg-paper px-6 py-3 text-ink transition hover:opacity-85 disabled:opacity-50">
           {busy ? "Starting…" : "Start a dump"}
         </button>
         {err && <p className="mt-4 text-sm text-[#e0705f]">{err}</p>}

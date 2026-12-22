@@ -1,10 +1,11 @@
 @import "tailwindcss";
 
 :root {
-  --ink: #0f0e0c;      /* warm near-black, not pure #000 */
-  --paper: #ebe7df;    /* off-white text */
-  --muted: #8d877c;
-  --line: #2a2824;
+  /* "ink" is the page, "paper" is what's printed on it. White page, warm near-black type. */
+  --ink: #fbfaf7;
+  --paper: #1a1916;
+  --muted: #8b867d;
+  --line: #e7e3db;
 }
 
 @theme inline {

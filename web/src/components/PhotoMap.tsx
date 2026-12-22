@@ -111,10 +111,12 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = ATLAS;
     const ctx = canvas.getContext("2d")!;
-    ctx.fillStyle = "#1a1a1f";
+    ctx.fillStyle = "#ece9e3";
     ctx.fillRect(0, 0, ATLAS, ATLAS);
     const atlas = new THREE.CanvasTexture(canvas);
-    atlas.colorSpace = THREE.SRGBColorSpace;
+    // The shader writes texels straight to the screen, so keep them as the sRGB bytes they are:
+    // tagging the atlas sRGB would linearize on sample and every photo would render too dark.
+    atlas.colorSpace = THREE.NoColorSpace;
     atlas.anisotropy = 4;
     const scene = new THREE.Scene();
     const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -10, 10);
@@ -297,7 +299,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     labels.current = items.map(({ text, c, right }) => {
       const el = document.createElement("div");
       if (right) el.dataset.anchor = "right";
-      el.className = "absolute left-0 top-0 whitespace-nowrap font-serif text-lg italic text-paper [text-shadow:0_1px_8px_rgba(0,0,0,.9)]";
+      el.className = "absolute left-0 top-0 whitespace-nowrap font-serif text-lg italic text-paper [text-shadow:0_0_6px_#fbfaf7,0_0_12px_#fbfaf7]";
       el.textContent = text; // user-provided names: textContent, never innerHTML
       box.appendChild(el);
       return { el, ...place(c) };

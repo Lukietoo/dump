@@ -137,3 +137,16 @@ def test_declutter_separates_points():
     pos = layout.declutter(np.zeros((20, 2)), 0.1)
     d = np.linalg.norm(pos[:, None] - pos[None], axis=-1) + np.eye(20)
     assert d.min() > 0.05
+
+
+def test_region_layout_islands_do_not_touch():
+    rng = np.random.default_rng(0)
+    ids = np.repeat(np.arange(4), [30, 20, 10, 5])
+    anchor = rng.normal(0, 0.01, (65, 2))  # all anchors piled up: worst case
+    pos, tops = layout.region_layout(anchor, ids, list(rng.random(65)))
+    assert set(tops) == {0, 1, 2, 3} and np.abs(pos).max() <= 1.0001
+    cents = np.array([pos[ids == r].mean(0) for r in range(4)])
+    rads = np.array([np.linalg.norm(pos[ids == r] - cents[r], axis=1).max() for r in range(4)])
+    for a in range(4):
+        for b in range(a + 1, 4):
+            assert np.linalg.norm(cents[a] - cents[b]) > rads[a] + rads[b]

@@ -189,7 +189,7 @@ export default function DumpView() {
               <input ref={nameInput} placeholder="Your name"
                 className="w-full border-b border-line bg-transparent pb-1.5 outline-none placeholder:text-muted focus:border-paper/50" />
               <button onClick={() => fileInput.current?.click()} disabled={busy}
-                className="w-full bg-paper py-2 text-ink transition hover:bg-white disabled:opacity-50">
+                className="w-full bg-paper py-2 text-ink transition hover:opacity-85 disabled:opacity-50">
                 {busy ? "Uploading…" : "Add photos"}
               </button>
               <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => upload(e.target.files)} />
