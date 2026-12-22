@@ -107,7 +107,7 @@ def test_pipeline_end_to_end(tmp_path):
     assert out["stats"]["photos"] == 6
     assert (tmp_path / "out" / "layout.json").exists()
     assert len(list((tmp_path / "out" / "thumbs").iterdir())) == 6
-    p = out["photos"]
+    p = sorted(out["photos"], key=lambda x: x["file"])  # the pipeline orders by content id
     assert p[0]["dup_group"] == p[1]["dup_group"]  # the two reds are duplicates
     assert sum(x["is_best"] for x in p if x["dup_group"] == p[0]["dup_group"]) == 1
     assert [x["moment"] for x in p] == [0, 0, 0, 1, 1, 2]
@@ -235,3 +235,14 @@ def test_weak_groups_get_no_name():
     groups = [(z[a : a + 6], raw[a : a + 6]) for a in (0, 6, 12)]
     assert tagger.name_groups(groups) == ["beach", "forest", None]
     assert tagger.name_group(z[:1], raw[:1]) is None  # one photo is not enough evidence
+
+
+def test_result_does_not_depend_on_photo_order(tmp_path):
+    rng = np.random.default_rng(1)
+    photos = []
+    for i in range(12):
+        solid(tuple(int(v) for v in rng.integers(0, 255, 3))).save(tmp_path / f"{i}.png")
+        photos.append(PhotoIn(tmp_path / f"{i}.png"))
+    a = process(photos, tmp_path / "a", FakeEmbedder(), log=lambda *_: None)
+    b = process(photos[::-1], tmp_path / "b", FakeEmbedder(), log=lambda *_: None)
+    assert a["photos"] == b["photos"] and a["regions"] == b["regions"]

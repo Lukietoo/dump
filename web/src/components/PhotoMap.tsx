@@ -11,7 +11,7 @@ const SLOT = 128; // px per thumbnail in the atlas -> 32 x 32 = 1024 photos
 const GRID = ATLAS / SLOT;
 const DURATION = 1.6; // seconds per transition
 // layouts are in [-1, 1]; leave a margin around them
-const FIT_X = 0.95, FIT_Y = 0.86;
+const FIT_X = 0.95, FIT_Y = 0.8;
 const MAX_TILE = 0.32; // world units (the window is 2.3 tall), so a five-photo dump isn't five posters
 const UPLOADER_COLORS = ["#ff5d73", "#3ec7ff", "#ffd23f", "#7cff6b", "#c77dff", "#ff9f1c"];
 
@@ -345,9 +345,11 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     const maxY = Math.max(1e-3, ...photos.map((p) => Math.abs(p.pos[key][1])));
     const scale = Math.min((aspect * FIT_X) / maxX, FIT_Y / maxY, MAX_TILE / unit);
     const world = photos.map((p) => [p.pos[key][0] * scale, p.pos[key][1] * scale] as [number, number]);
+    let moved = false; // a rename or a refresh that leaves every photo in place shouldn't replay the move
     photos.forEach((p, i) => {
       const to = world[i];
       const from = nowPos.get(p.id) ?? [0, 0]; // brand-new photos burst out of the middle
+      moved ||= !nowPos.has(p.id) || Math.hypot(to[0] - from[0], to[1] - from[1]) > 1e-3;
       g.getAttribute("aFrom").setXY(i, from[0], from[1]);
       g.getAttribute("aTo").setXY(i, to[0], to[1]);
       g.getAttribute("aSlot").setX(i, st.slots.get(p.id) ?? 0);
@@ -360,7 +362,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     u.uSize.value = 0.94 * unit * scale;
     u.uTintAmt.value = view === "uploader" ? 0.55 : 0;
     u.uAlpha.value = view === "mosaic" ? 0.0 : 1;
-    st.tStart = st.clock.getElapsedTime();
+    if (moved) st.tStart = st.clock.getElapsedTime();
 
     // island labels (people / uploader), drawn as DOM so the text stays crisp
     const box = labelHost.current!;

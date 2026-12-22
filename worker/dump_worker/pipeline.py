@@ -80,7 +80,7 @@ def scene_features(emb: np.ndarray, records: list[dict], tagger) -> np.ndarray:
 
     Tag z-scores carry the setting; mean LAB color carries the light (golden hour vs neon vs fog).
     Color gets about half the total variance. On the 192-photo demo set (8 true scenes) this takes the
-    regions' agreement with the scenes (adjusted Rand) from 0.09 on raw CLIP vectors to above 0.7.
+    regions' agreement with the scenes (adjusted Rand) from 0.09 on raw CLIP vectors to about 0.68.
     """
     if tagger is None or len(emb) < 3:
         return emb
@@ -152,7 +152,7 @@ def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=
             (cache / f"{pid}.json").write_text(json.dumps(rec))  # last: its presence marks the entry complete
 
     records, embs, face_embs = [], [], []
-    for pid, p in wanted.items():
+    for pid, p in sorted(wanted.items()):  # by content, so the result never depends on upload order
         if pid in unreadable:
             continue
         rec = json.loads((cache / f"{pid}.json").read_text())

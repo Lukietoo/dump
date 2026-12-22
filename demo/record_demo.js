@@ -9,7 +9,7 @@ const path = require("path");
 
 const [PHOTOS, FRAMES] = process.argv.slice(2);
 const API = "http://localhost:8000", WEB = "http://localhost:3000";
-const W = 1920, H = 1080, FPS = 30;
+const W = 1440, H = 810, FPS = 30; // a laptop-sized window, captured at 4/3 so frames are 1920 x 1080 and text stays readable
 const files = (who) => fs.readdirSync(path.join(PHOTOS, who)).filter((f) => f.endsWith(".jpg")).sort().map((f) => path.join(PHOTOS, who, f));
 
 // overlay: title cards, lower-third captions and a cursor, animated off the page's (fake) clock
@@ -18,10 +18,10 @@ const OVERLAY = () => {
   const css = document.createElement("style");
   css.textContent = `
     #demo-card{position:fixed;inset:0;z-index:9998;background:#fbfaf7;display:flex;flex-direction:column;align-items:center;justify-content:center;opacity:0;pointer-events:none;text-align:center;color:#1a1916}
-    #demo-card h1{font-family:var(--font-serif),serif;font-size:132px;line-height:1;margin:0;letter-spacing:-1px}
-    #demo-card p{font-family:var(--font-geist-sans),sans-serif;font-size:34px;color:#6f6a61;margin:28px 0 0;max-width:1300px;line-height:1.3}
-    #demo-card small{font-family:var(--font-geist-mono),monospace;font-size:20px;color:#8b867d;margin-top:40px;letter-spacing:.08em;text-transform:uppercase}
-    #demo-cap{position:fixed;left:calc(50% + 128px);bottom:54px;transform:translateX(-50%);z-index:9997;background:#1a1916;color:#fbfaf7;font-family:var(--font-geist-sans),sans-serif;font-size:28px;padding:14px 26px;border-radius:999px;opacity:0;white-space:nowrap;pointer-events:none;box-shadow:0 10px 30px rgba(0,0,0,.18)}
+    #demo-card h1{font-family:var(--font-serif),serif;font-size:104px;line-height:1;margin:0;letter-spacing:-1px}
+    #demo-card p{font-family:var(--font-geist-sans),sans-serif;font-size:27px;color:#6f6a61;margin:22px 0 0;max-width:1000px;line-height:1.3}
+    #demo-card small{font-family:var(--font-geist-mono),monospace;font-size:15px;color:#6f6a61;margin-top:32px;letter-spacing:.08em;text-transform:uppercase}
+    #demo-cap{position:fixed;left:calc(50% + 128px);bottom:28px;transform:translateX(-50%);z-index:9997;background:#1a1916;color:#fbfaf7;font-family:var(--font-geist-sans),sans-serif;font-size:22px;padding:11px 21px;border-radius:999px;opacity:0;white-space:nowrap;pointer-events:none;box-shadow:0 10px 30px rgba(0,0,0,.18)}
     #demo-cur{position:fixed;left:0;top:0;z-index:9999;pointer-events:none;width:28px;height:28px;transform:translate(-4px,-2px)}`;
   document.head.appendChild(css);
   const card = Object.assign(document.createElement("div"), { id: "demo-card" });
@@ -55,7 +55,7 @@ const OVERLAY = () => {
 (async () => {
   fs.mkdirSync(FRAMES, { recursive: true });
   const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
-  const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
+  const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: 4 / 3 });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
@@ -91,7 +91,7 @@ const OVERLAY = () => {
   await demo("cursor", false);
   await demo("card", "<h1>dump.</h1><p>Everyone's photos from the trip, already sorted.</p>");
   await film(2.6);
-  await demo("card", "<h1 style='font-size:96px'>3 friends. 1 weekend.</h1><p>192 photos in three different camera rolls, and nobody wants to sort them.</p>");
+  await demo("card", "<h1 style='font-size:76px'>3 friends. 1 weekend.</h1><p>192 photos in three different camera rolls, and nobody wants to sort them.</p>");
   await film(3);
   await demo("cardOff"); await demo("cursor", true);
   await film(0.6);
