@@ -246,3 +246,20 @@ def test_result_does_not_depend_on_photo_order(tmp_path):
     a = process(photos, tmp_path / "a", FakeEmbedder(), log=lambda *_: None)
     b = process(photos[::-1], tmp_path / "b", FakeEmbedder(), log=lambda *_: None)
     assert a["photos"] == b["photos"] and a["regions"] == b["regions"]
+
+
+def test_look_groups_by_place_not_person():
+    from sklearn.metrics import adjusted_rand_score
+
+    from dump_worker.layout import region_clusters
+    from dump_worker.pipeline import _minus_subject
+
+    rng = np.random.default_rng(0)
+    who, place = np.repeat([0, 1, 2], 24), np.tile(np.repeat([0, 1, 2, 3], 6), 3)
+    looks, places = rng.normal(0, 4, (3, 10)), rng.normal(0, 2, (4, 10))  # who is in a photo outweighs where it is
+    x = looks[who] + places[place] + rng.normal(0, 0.3, (72, 10))
+    found = region_clusters(_minus_subject(x, who.tolist(), place.tolist()), k=4)
+    assert adjusted_rand_score(place, found) > 0.95
+    # someone seen in one place only keeps that place: there's nothing to compare it with
+    alone = _minus_subject(x[:12], [0] * 12, [0] * 12)
+    assert np.allclose(alone, (x[:12] - x[:12].mean(0)) / (x[:12].std(0) + 1e-6))

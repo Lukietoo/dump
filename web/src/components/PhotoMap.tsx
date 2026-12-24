@@ -10,6 +10,8 @@ const ATLAS = 4096;
 const SLOT = 128; // px per thumbnail in the atlas -> 32 x 32 = 1024 photos
 const GRID = ATLAS / SLOT;
 const DURATION = 1.6; // seconds per transition
+const PILE_HOLD = 0.5; // seconds the opening pile sits still before it sorts itself
+const PILE_WAIT = 4000; // ms to wait for slow thumbnails before sorting anyway
 // layouts are in [-1, 1]; leave a margin around them
 const FIT_X = 0.95, FIT_Y = 0.86;
 const MAX_TILE = 0.32; // world units (the window is 2.3 tall), so a five-photo dump isn't five posters
@@ -22,29 +24,45 @@ const rgb = (hex: string): [number, number, number] => {
   return [(v >> 16) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
 };
 
+const opened = new Set<string>(); // dumps whose pile has played: coming back from another view skips it
+
+/** Where photo i lies in the opening pile: spread evenly over the stage (R2 sequence), slightly askew. */
+const pileSpot = (i: number, aspect: number): [number, number, number] => [
+  (((0.5 + i * 0.754877666) % 1) * 2 - 1) * aspect * 0.93,
+  (((0.5 + i * 0.569840291) % 1) * 2 - 1) * 0.93,
+  (((i * 0.618033989) % 1) - 0.5) * 0.9,
+];
+const pileTile = (n: number, aspect: number) => Math.min(0.5, Math.sqrt((7 * aspect) / n));
+
 const vert = /* glsl */ `
   attribute vec2 aFrom; attribute vec2 aTo; attribute float aSlot; attribute float aDelay;
-  attribute float aHi; attribute vec3 aTint;
-  uniform float uT; uniform float uSize; uniform float uGrid; uniform float uSpread;
-  varying vec2 vUv; varying float vHi; varying vec3 vTint;
+  attribute float aHi; attribute vec3 aTint; attribute float aTilt;
+  uniform float uT; uniform float uSize; uniform float uSizeFrom; uniform float uGrid; uniform float uSpread;
+  uniform float uTintAmt; uniform float uTintFrom; uniform float uEdge;
+  varying vec2 vUv; varying vec2 vTile; varying float vHi; varying vec3 vTint; varying float vAmt; varying float vEdge;
   float ease(float t) { return t < 0.5 ? 4.0*t*t*t : 1.0 - pow(-2.0*t + 2.0, 3.0) / 2.0; }
   void main() {
     float t = ease(clamp((uT - aDelay * uSpread) / (1.0 - uSpread), 0.0, 1.0));
     vec2 p = mix(aFrom, aTo, t);
     float lift = 1.0 + 0.6 * sin(3.14159 * t);          // tiles swell mid-flight
-    vec3 world = vec3(p + position.xy * uSize * lift, t * 0.001 + aHi * 0.01);
+    float a = aTilt * (1.0 - t);
+    vec2 corner = mat2(cos(a), sin(a), -sin(a), cos(a)) * position.xy;
+    vec3 world = vec3(p + corner * mix(uSizeFrom, uSize, t) * lift, t * 0.001 + aHi * 0.01);
     gl_Position = projectionMatrix * modelViewMatrix * vec4(world, 1.0);
     float col = mod(aSlot, uGrid), row = floor(aSlot / uGrid);
     vUv = (vec2(col, uGrid - 1.0 - row) + uv) / uGrid;
-    vHi = aHi; vTint = aTint;
+    vTile = uv; vEdge = uEdge * (1.0 - t);
+    vHi = aHi; vTint = aTint; vAmt = mix(uTintFrom, uTintAmt, t);
   }`;
 
 const frag = /* glsl */ `
-  uniform sampler2D uAtlas; uniform float uDim; uniform float uTintAmt; uniform float uAlpha;
-  varying vec2 vUv; varying float vHi; varying vec3 vTint;
+  uniform sampler2D uAtlas; uniform float uDim; uniform float uAlpha;
+  varying vec2 vUv; varying vec2 vTile; varying float vHi; varying vec3 vTint; varying float vAmt; varying float vEdge;
   void main() {
     vec4 c = texture2D(uAtlas, vUv);
-    vec3 rgb = mix(c.rgb, c.rgb * 0.45 + vTint * 0.6, uTintAmt);
+    vec3 rgb = mix(c.rgb, c.rgb * 0.45 + vTint * 0.6, vAmt);
+    vec2 in2 = min(vTile, 1.0 - vTile);
+    if (min(in2.x, in2.y) < vEdge) rgb = vec3(1.0);     // a print's white border, while it lies in the pile
     float a = uAlpha * (uDim > 0.5 ? mix(0.12, 1.0, vHi) : 1.0);
     gl_FragColor = vec4(rgb, a);
   }`;
@@ -67,7 +85,7 @@ function makeMesh(count: number, atlas: THREE.Texture): Mesh {
   const geo = new THREE.InstancedBufferGeometry().copy(base as unknown as THREE.InstancedBufferGeometry);
   const attr = (name: string, size: number) =>
     geo.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(count * size), size));
-  attr("aFrom", 2); attr("aTo", 2); attr("aSlot", 1); attr("aDelay", 1); attr("aHi", 1); attr("aTint", 3);
+  attr("aFrom", 2); attr("aTo", 2); attr("aSlot", 1); attr("aDelay", 1); attr("aHi", 1); attr("aTint", 3); attr("aTilt", 1);
   geo.instanceCount = count;
   const mat = new THREE.ShaderMaterial({
     vertexShader: vert,
@@ -75,13 +93,28 @@ function makeMesh(count: number, atlas: THREE.Texture): Mesh {
     transparent: true,
     depthWrite: false,
     uniforms: {
-      uAtlas: { value: atlas }, uT: { value: 1 }, uSize: { value: 0.05 }, uGrid: { value: GRID },
-      uSpread: { value: 0.35 }, uDim: { value: 0 }, uTintAmt: { value: 0 }, uAlpha: { value: 1 },
+      uAtlas: { value: atlas }, uT: { value: 1 }, uSize: { value: 0.05 }, uSizeFrom: { value: 0.05 }, uGrid: { value: GRID },
+      uSpread: { value: 0.35 }, uDim: { value: 0 }, uTintAmt: { value: 0 }, uTintFrom: { value: 0 }, uEdge: { value: 0 }, uAlpha: { value: 1 },
     },
   });
   const mesh = new THREE.Mesh(geo, mat) as Mesh;
   mesh.frustumCulled = false;
   return mesh;
+}
+
+type Stage = { scene: THREE.Scene; photos: Mesh | null; tiles: Mesh | null; folding: boolean; plan: MosaicPlan | null };
+
+/** Take the mosaic's tiles off the stage and, if they were folding back, put the photos there instead. */
+function dropTiles(st: Stage) {
+  if (st.tiles) {
+    st.scene.remove(st.tiles);
+    st.tiles.geometry.dispose();
+    st.tiles.material.dispose();
+    st.tiles = null;
+  }
+  if (st.folding && st.photos) st.photos.material.uniforms.uAlpha.value = 1;
+  st.folding = false;
+  st.plan = null;
 }
 
 /** Top-centre of the island made of the photos that match: where its label goes. */
@@ -149,7 +182,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.OrthographicCamera;
     atlas: THREE.CanvasTexture; ctx: CanvasRenderingContext2D; slots: Map<string, number>;
     photos: Mesh | null; tiles: Mesh | null; order: string[]; current: Map<string, [number, number]>;
-    clock: THREE.Clock; tStart: number; aspect: number; zoom: number; pan: [number, number]; home: () => void;
+    clock: THREE.Clock; tStart: number; piled: boolean; loading: number; folding: boolean; plan: MosaicPlan | null; aspect: number; zoom: number; pan: [number, number]; home: () => void;
   } | null>(null);
 
   // --- one-time setup ---------------------------------------------------------------------
@@ -173,7 +206,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     const st = {
       renderer, scene, camera, atlas, ctx, slots: new Map<string, number>(), photos: null as Mesh | null, tiles: null as Mesh | null,
       order: [] as string[], current: new Map<string, [number, number]>(), clock: new THREE.Clock(),
-      tStart: 0, aspect: 1, zoom: 1, pan: [0, 0] as [number, number],
+      tStart: Infinity, piled: true, loading: 0, folding: false, plan: null as MosaicPlan | null, aspect: 1, zoom: 1, pan: [0, 0] as [number, number],
       home: () => { st.zoom = 1; st.pan = [0, 0]; applyCamera(); },
     };
     s.current = st;
@@ -261,9 +294,11 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
 
     let raf = 0;
     const loop = () => {
-      const t = Math.min(1, (st.clock.getElapsedTime() - st.tStart) / DURATION);
+      const t = Math.min(1, Math.max(0, (st.clock.getElapsedTime() - st.tStart) / DURATION));
+      if (t > 0) st.piled = false; // from here on photos move from where they are
       if (st.photos) st.photos.material.uniforms.uT.value = t;
-      if (st.tiles) st.tiles.material.uniforms.uT.value = t;
+      if (st.tiles) st.tiles.material.uniforms.uT.value = st.folding ? 1 - t : t;
+      if (st.folding && t === 1) dropTiles(st); // every tile is back on its photo: show the photos again
       renderer.render(scene, camera);
       // keep island labels pinned to their world position through pan/zoom
       const w = el.clientWidth, h = el.clientHeight, v = new THREE.Vector3();
@@ -303,6 +338,12 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     const photos = layout.photos;
     const n = photos.length;
 
+    // the first photos lie in a pile until their thumbnails are in, then sort themselves
+    const sortPile = () => {
+      if (!st.piled || st.tStart !== Infinity) return;
+      st.tStart = st.clock.getElapsedTime() + PILE_HOLD;
+      opened.add(dump);
+    };
     // load any thumbnails we haven't drawn into the atlas yet
     photos.forEach((p) => {
       if (st.slots.has(p.id) || st.slots.size >= GRID * GRID) return;
@@ -310,25 +351,36 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
       st.slots.set(p.id, slot);
       const img = new Image();
       img.crossOrigin = "anonymous";
+      st.loading++;
+      const settled = () => { if (--st.loading === 0) sortPile(); };
+      img.onerror = settled;
       img.onload = () => {
         st.ctx.drawImage(img, (slot % GRID) * SLOT, Math.floor(slot / GRID) * SLOT, SLOT, SLOT);
         st.atlas.needsUpdate = true;
+        settled();
       };
       img.src = thumbUrl(dump, p.id);
     });
 
     // current on-screen position of each photo (where its tween is right now)
-    const t = st.photos ? (st.photos.material.uniforms.uT.value as number) : 1;
-    const nowPos = new Map<string, [number, number]>();
+    const t = Math.min(1, Math.max(0, (st.clock.getElapsedTime() - st.tStart) / DURATION));
+    const nowPos = new Map<string, [number, number]>(), nowTilt = new Map<string, number>();
+    if (!st.photos && opened.has(dump)) st.piled = false;
+    const pile = st.piled, back = !st.photos && !pile; // back: reopened, so everything is simply in place
     if (st.photos) {
-      const g = st.photos.geometry, from = g.getAttribute("aFrom"), to = g.getAttribute("aTo"), dl = g.getAttribute("aDelay");
+      const g = st.photos.geometry, from = g.getAttribute("aFrom"), to = g.getAttribute("aTo"), dl = g.getAttribute("aDelay"), tilt = g.getAttribute("aTilt");
       st.order.forEach((id, i) => {
         const spread = 0.35, raw = Math.min(1, Math.max(0, (t - dl.getX(i) * spread) / (1 - spread)));
         const e = raw < 0.5 ? 4 * raw ** 3 : 1 - (-2 * raw + 2) ** 3 / 2;
         nowPos.set(id, [from.getX(i) + (to.getX(i) - from.getX(i)) * e, from.getY(i) + (to.getY(i) - from.getY(i)) * e]);
+        nowTilt.set(id, tilt.getX(i) * (1 - e));
       });
     }
 
+    const was = st.photos?.material.uniforms; // size and tint tween too, from what's on screen
+    const e = t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
+    const now = (from: string, to: string) => (was ? was[from].value + (was[to].value - was[from].value) * e : 0);
+    const sizeNow = now("uSizeFrom", "uSize"), tintNow = now("uTintFrom", "uTintAmt");
     if (!st.photos || st.order.length !== n || st.order.some((id, i) => id !== photos[i].id)) {
       if (st.photos) { st.scene.remove(st.photos); st.photos.geometry.dispose(); st.photos.material.dispose(); }
       st.photos = makeMesh(n, st.atlas);
@@ -348,8 +400,10 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     let moved = false; // a rename or a refresh that leaves every photo in place shouldn't replay the move
     photos.forEach((p, i) => {
       const to = world[i];
-      const from = nowPos.get(p.id) ?? [0, 0]; // brand-new photos burst out of the middle
-      moved ||= !nowPos.has(p.id) || Math.hypot(to[0] - from[0], to[1] - from[1]) > 1e-3;
+      const spot = pileSpot(i, aspect);
+      const from = pile ? spot : back ? to : nowPos.get(p.id) ?? [0, 0]; // photos added later burst out of the middle
+      g.getAttribute("aTilt").setX(i, pile ? spot[2] : nowTilt.get(p.id) ?? 0);
+      moved ||= (!back && !nowPos.has(p.id)) || Math.hypot(to[0] - from[0], to[1] - from[1]) > 1e-3;
       g.getAttribute("aFrom").setXY(i, from[0], from[1]);
       g.getAttribute("aTo").setXY(i, to[0], to[1]);
       g.getAttribute("aSlot").setX(i, st.slots.get(p.id) ?? 0);
@@ -357,12 +411,20 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
       g.getAttribute("aDelay").setX(i, (p.pos[key][0] + 1) / 2 * 0.7 + Math.random() * 0.3);
       g.getAttribute("aTint").setXYZ(i, ...rgb(UPLOADER_COLORS[Math.max(0, uploaders.indexOf(p.uploader)) % UPLOADER_COLORS.length]));
     });
-    for (const a of ["aFrom", "aTo", "aSlot", "aDelay", "aTint"]) g.getAttribute(a).needsUpdate = true;
+    for (const a of ["aFrom", "aTo", "aSlot", "aDelay", "aTint", "aTilt"]) g.getAttribute(a).needsUpdate = true;
     const u = mesh.material.uniforms;
     u.uSize.value = 0.94 * unit * scale;
+    u.uSizeFrom.value = pile ? pileTile(n, aspect) : sizeNow || u.uSize.value;
     u.uTintAmt.value = view === "uploader" ? 0.55 : 0;
+    u.uTintFrom.value = tintNow;
+    u.uEdge.value = pile ? 0.035 : 0;
     u.uAlpha.value = view === "mosaic" ? 0.0 : 1;
-    if (moved) st.tStart = st.clock.getElapsedTime();
+    let late: ReturnType<typeof setTimeout> | undefined;
+    if (pile) {
+      if (!st.loading) sortPile();
+      else late = setTimeout(sortPile, PILE_WAIT);
+    } else if (back) st.tStart = -Infinity;
+    else if (moved) st.tStart = st.clock.getElapsedTime();
 
     // island labels (people / uploader), drawn as DOM so the text stays crisp
     const box = labelHost.current!;
@@ -406,6 +468,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
       box.appendChild(el);
       return [{ el, x: (c[0] - (right ? unit / 2 : 0)) * scale, y: c[1] * scale }];
     });
+    return () => clearTimeout(late);
   }, [dump, layout, view, aspect]);
 
   // a new view starts from the whole picture, not from wherever the last one was panned to
@@ -425,18 +488,39 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
   useEffect(() => {
     const st = s.current;
     if (!st || !layout || !aspect) return;
-    if (st.tiles) { st.scene.remove(st.tiles); st.tiles.geometry.dispose(); st.tiles.material.dispose(); st.tiles = null; }
+    if (view !== "mosaic" && st.tiles && !st.folding && st.photos) {
+      // leaving the mosaic: play it backwards, each tile landing on its photo's place in the new view
+      const tiles = st.tiles.geometry, from = tiles.getAttribute("aFrom"), slot = tiles.getAttribute("aSlot");
+      const to = st.photos.geometry.getAttribute("aTo");
+      const bySlot = new Map(st.order.map((id, i) => [st.slots.get(id) ?? 0, i]));
+      for (let i = 0; i < from.count; i++) {
+        const k = bySlot.get(slot.getX(i));
+        if (k !== undefined) from.setXY(i, to.getX(k), to.getY(k));
+      }
+      from.needsUpdate = true;
+      const u = st.photos.material.uniforms;
+      st.tiles.material.uniforms.uSizeFrom.value = u.uSize.value;
+      u.uAlpha.value = 0;
+      st.folding = true;
+      st.tStart = st.clock.getElapsedTime();
+      return;
+    }
+    const refit = view === "mosaic" && st.plan === mosaic; // same picture, the stage only changed shape
+    dropTiles(st);
     if (view !== "mosaic" || !mosaic) return;
+    st.plan = mosaic;
     const n = mosaic.cells.length;
     const mesh = makeMesh(n, st.atlas);
     const g = mesh.geometry;
-    const byId = new Map(layout.photos.map((p) => [p.id, p]));
+    // each tile peels off its photo where that photo was on screen, at that photo's size
+    const src = st.photos!, at = src.geometry.getAttribute("aFrom");
+    const index = new Map(st.order.map((id, i) => [id, i]));
     const side = Math.min((2 * FIT_Y) / mosaic.rows, (2 * aspect * FIT_X) / mosaic.cols);
     const w0 = -(mosaic.cols * side) / 2, h0 = (mosaic.rows * side) / 2;
     mosaic.cells.forEach((id, i) => {
       const r = Math.floor(i / mosaic.cols), c = i % mosaic.cols;
-      const src = byId.get(id)?.pos.similarity ?? [0, 0];
-      g.getAttribute("aFrom").setXY(i, src[0] * FIT_Y, src[1] * FIT_Y);
+      const k = index.get(id);
+      g.getAttribute("aFrom").setXY(i, k === undefined ? 0 : at.getX(k), k === undefined ? 0 : at.getY(k));
       g.getAttribute("aTo").setXY(i, w0 + (c + 0.5) * side, h0 - (r + 0.5) * side);
       g.getAttribute("aSlot").setX(i, st.slots.get(id) ?? 0);
       g.getAttribute("aDelay").setX(i, Math.random());
@@ -447,10 +531,11 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     for (const a of ["aFrom", "aTo", "aSlot", "aDelay", "aTint"]) g.getAttribute(a).needsUpdate = true;
     mesh.material.uniforms.uTintAmt.value = Math.max(0.4, Math.min(0.75, 1.1 - layout.photos.length / 400));
     mesh.material.uniforms.uSize.value = side * 0.98;
+    mesh.material.uniforms.uSizeFrom.value = src.material.uniforms.uSizeFrom.value;
     mesh.material.uniforms.uSpread.value = 0.6;
     st.tiles = mesh;
     st.scene.add(mesh);
-    st.tStart = st.clock.getElapsedTime();
+    st.tStart = refit ? -Infinity : st.clock.getElapsedTime();
   }, [layout, view, mosaic, aspect]);
 
   return (

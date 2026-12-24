@@ -67,7 +67,8 @@ export default function DumpView() {
       if (live) t = setTimeout(tick, 2000); // after the answer, so slow replies can't pile up or overtake
     };
     tick();
-    return () => { live = false; clearTimeout(t); };
+    window.addEventListener("focus", refresh); // coming back to the tab shows what friends added right away
+    return () => { live = false; clearTimeout(t); window.removeEventListener("focus", refresh); };
   }, [refresh]);
 
   useEffect(() => {

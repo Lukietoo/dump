@@ -75,24 +75,39 @@ def _features(p: PhotoIn, pid: str, cache: Path, face_analyzer):
     return rec, img, fe
 
 
-def scene_features(emb: np.ndarray, records: list[dict], tagger) -> np.ndarray:
+MIN_SUBJECT = 6  # photos of someone before we know what "a usual photo of them" looks like...
+MIN_MOMENTS = 3  # ...and the moments they span: seen in one place only, their usual look is that place
+
+
+def _minus_subject(x: np.ndarray, subject: list, moment_ids: list[int]) -> np.ndarray:
+    """Standardize x, each photo measured against the usual photo of the same subject (a person, or no
+    one), so what's left is what is special about this shot: where it was taken."""
+    x = x - x.mean(0)
+    who, when = np.array(subject), np.array(moment_ids)
+    for s in set(subject):
+        m = who == s
+        if m.sum() >= MIN_SUBJECT and len(set(when[m])) >= MIN_MOMENTS:
+            x[m] -= x[m].mean(0)
+    return x / (x.std(0) + 1e-6)
+
+
+def scene_features(emb: np.ndarray, records: list[dict], tagger, subject: list, moment_ids: list[int]) -> np.ndarray:
     """What a photo shows (setting + light), not who is in it.
 
     Tag z-scores carry the setting; mean LAB color carries the light (golden hour vs neon vs fog).
-    Color gets about half the total variance. On the 192-photo demo set (8 true scenes) this takes the
-    regions' agreement with the scenes (adjusted Rand) from 0.09 on raw CLIP vectors to about 0.68.
+    Color gets about half the total variance. Agreement of the regions with the true scenes (adjusted
+    Rand, 8 scenes) on two demo sets is about 0.7, against 0.09 on raw CLIP vectors.
     """
     if tagger is None or len(emb) < 3:
         return emb
-    z = tagger.zscores(emb)
+    z = _minus_subject(tagger.affinity(emb), subject, moment_ids)
     lab = []
     for r in records:
         rgb = np.array([c["rgb"] for c in r["colors"]], np.uint8).reshape(1, -1, 3)
         w = np.array([c["share"] for c in r["colors"]])
         px = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(np.float64)
         lab.append((px * w[:, None]).sum(0) / w.sum())
-    lab = np.array(lab)
-    lz = (lab - lab.mean(0)) / (lab.std(0) + 1e-6)
+    lz = _minus_subject(np.array(lab), subject, moment_ids)
     return np.hstack([z, lz * np.sqrt(z.shape[1] / 3)])
 
 
@@ -113,7 +128,7 @@ def _fallback_name(idx: np.ndarray, records: list[dict], moment_ids: list[int], 
     top, count = Counter(moment_ids[i] for i in idx).most_common(1)[0]
     moment = next(m["name"] for m in moments_out if m["id"] == top) if count >= len(idx) / 2 else None
     if faces:
-        return f"{moment} close-ups" if moment else "close-ups"
+        return f"{moment} faces" if moment else "faces"
     return f"more {moment}" if moment else "odds and ends"
 
 
@@ -216,7 +231,7 @@ def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=
         })
 
     # ---- Look: scene features -> named regions -> separated islands ----------------------------
-    scene = scene_features(emb, records, tagger)
+    scene = scene_features(emb, records, tagger, islands, moment_ids)
     region_ids = layout.region_clusters(scene)
     names: dict[int, str] = {}
     if (region_ids >= 0).any():

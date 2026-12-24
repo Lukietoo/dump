@@ -114,7 +114,7 @@ def region_clusters(feats: np.ndarray, k: int | None = None) -> np.ndarray:
         return np.full(n, -1)
     from sklearn.cluster import KMeans
 
-    k = k or int(np.clip(round(np.sqrt(n / 3)), 2, 12))
+    k = k or int(np.clip(round(np.sqrt(n / 2)), 2, 12))
     labels = KMeans(n_clusters=k, n_init=50, random_state=0).fit_predict(feats)
     # k-means on a fixed k tends to merge two real scenes into one oversized region.
     # Bisect any region more than twice the median size (one pass, so it can't cascade).
