@@ -25,7 +25,7 @@ const OVERLAY = () => {
     main.fixed{bottom:84px!important}
     #demo-strip{position:fixed;inset:auto 0 0;height:84px;z-index:9997;display:flex;align-items:center;justify-content:center;background:#fbfaf7;color:#1a1916;border-top:1px solid #e7e3db;pointer-events:none}
     #demo-cap{font-family:var(--font-geist-sans),sans-serif;font-size:34px;font-weight:500;letter-spacing:-.02em;white-space:nowrap}
-    #demo-still{position:fixed;inset:0;z-index:9998;width:100%;height:100%;opacity:0;pointer-events:none}
+    #demo-still{position:fixed;inset:0;z-index:10000;width:100%;height:100%;opacity:0;pointer-events:none}
     #demo-cur{position:fixed;left:0;top:0;z-index:9999;pointer-events:none;width:32px;height:32px;transform:translate(-4px,-2px);display:none}`;
   document.head.appendChild(css);
   const el = (tag, id) => Object.assign(document.createElement(tag), { id });
