@@ -7,13 +7,14 @@
 //
 // <photos_dir> holds one folder per friend: alex and jordan open the dump, sam joins live. FPS=3 makes a quick draft.
 const { chromium } = require("playwright");
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
 const [PHOTOS, FRAMES] = process.argv.slice(2);
 const API = "http://localhost:8000", WEB = "http://localhost:3000";
 const W = 1440, H = 810, FPS = Number(process.env.FPS || 30); // captured at 4/3: 1920 x 1080
-const PICTURE = "IMG_0115.jpg"; // what the mosaic draws: palms at sunset (left alone, the app picks a face)
+const PICTURE = "alex/IMG_0115.jpg"; // what the mosaic draws: palms at sunset (left alone, the app picks a face)
 const files = (who) => fs.readdirSync(path.join(PHOTOS, who)).filter((f) => f.endsWith(".jpg")).sort().map((f) => path.join(PHOTOS, who, f));
 
 // captions in their own strip under the app (so they never cover a photo), a cursor, and a still that
@@ -113,8 +114,7 @@ const OVERLAY = () => {
   let release;
   const held = new Promise((r) => { release = r; });
   await page.route("**/thumbs/**", async (route) => { await held; await route.continue(); });
-  const photos = (await (await fetch(`${API}/dumps/${id}/layout`)).json()).photos;
-  const picture = photos.find((p) => p.file === PICTURE).id;
+  const picture = crypto.createHash("sha1").update(fs.readFileSync(path.join(PHOTOS, PICTURE))).digest("hex").slice(0, 12); // the worker's photo id
   await page.route("**/mosaic/*/plan*", (route) => route.continue({ url: route.request().url().replace(/mosaic\/[^/]+/, `mosaic/${picture}`) }));
   let thumbs = 0;
   page.on("requestfinished", (r) => { if (r.url().includes("/thumbs/")) thumbs++; });
