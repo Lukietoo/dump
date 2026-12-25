@@ -29,13 +29,14 @@ const rgb = (hex: string): [number, number, number] => {
 
 const opened = new Set<string>(); // dumps whose pile has played: coming back from another view skips it
 
-/** Where photo i lies in the opening pile: spread evenly over the stage (R2 sequence), slightly askew. */
-const pileSpot = (i: number, aspect: number): [number, number, number] => [
-  (((0.5 + i * 0.754877666) % 1) * 2 - 1) * aspect * 0.93,
+const pileTile = (n: number, aspect: number) => Math.min(0.5, Math.sqrt((7 * aspect) / n));
+
+/** Where photo i of n lies in the opening pile: spread evenly over the stage (R2 sequence), slightly askew. */
+const pileSpot = (i: number, n: number, aspect: number): [number, number, number] => [
+  (((0.5 + i * 0.754877666) % 1) * 2 - 1) * Math.min(aspect * 0.93, aspect * HALF - pileTile(n, aspect) * 0.65), // on the screen, even on a phone
   (((0.5 + i * 0.569840291) % 1) * 2 - 1) * 0.93,
   (((i * 0.618033989) % 1) - 0.5) * 0.9,
 ];
-const pileTile = (n: number, aspect: number) => Math.min(0.5, Math.sqrt((7 * aspect) / n));
 
 const vert = /* glsl */ `
   attribute vec2 aFrom; attribute vec2 aTo; attribute float aSlot; attribute float aDelay;
@@ -439,7 +440,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     let moved = false; // a rename or a refresh that leaves every photo in place shouldn't replay the move
     photos.forEach((p, i) => {
       const to = world[i];
-      const spot = pileSpot(i, aspect);
+      const spot = pileSpot(i, n, aspect);
       const from = pile ? spot : back ? to : nowPos.get(p.id) ?? [0, 0]; // photos added later burst out of the middle
       g.getAttribute("aTilt").setX(i, pile ? spot[2] : nowTilt.get(p.id) ?? 0);
       moved ||= (!back && !nowPos.has(p.id)) || Math.hypot(to[0] - from[0], to[1] - from[1]) > 1e-3;

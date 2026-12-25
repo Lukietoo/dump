@@ -247,7 +247,7 @@ export default function DumpView() {
           {lines.map((l) => <span key={l} className="block">{l}</span>)}
         </p>
 
-        <nav className="mt-8 space-y-0.5 [@media(max-height:720px)]:mt-4">
+        <nav className="mt-8 space-y-0.5 [@media(max-height:720px)]:mt-4 short:grid short:grid-cols-2 short:space-y-0">
           {DISPLAYS.map(([d, label]) => (
             <Item key={d} active={display === d} onClick={() => choose(d)}>{label}</Item>
           ))}
@@ -256,9 +256,11 @@ export default function DumpView() {
         {display !== "mosaic" && (
           <div className="mt-7 [@media(max-height:720px)]:mt-4">
             <p className="mb-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-muted">Sort by</p>
-            {VIEWS.map((v) => (
-              <Item key={v} small active={sort === v} onClick={() => choose(display, v)}>{SORT_LABEL[v]}</Item>
-            ))}
+            <div className="short:grid short:grid-cols-2">
+              {VIEWS.map((v) => (
+                <Item key={v} small active={sort === v} onClick={() => choose(display, v)}>{SORT_LABEL[v]}</Item>
+              ))}
+            </div>
           </div>
         )}
 
@@ -276,8 +278,7 @@ export default function DumpView() {
           className="mt-7 border-b [@media(max-height:720px)]:mt-4 border-line bg-transparent pb-1.5 text-sm max-md:text-base outline-none placeholder:text-muted focus:border-paper/50" />
         {shown?.size === 0 && <p className="mt-1.5 text-xs text-muted">Nothing like that in here.</p>}
 
-        {/* on short screens this stays in view while the rest of the panel scrolls */}
-        <div className="mt-auto space-y-3 pt-6 text-sm [@media(max-height:720px)]:sticky [@media(max-height:720px)]:-bottom-6 [@media(max-height:720px)]:-mb-6 [@media(max-height:720px)]:space-y-2 [@media(max-height:720px)]:bg-ink [@media(max-height:720px)]:pb-6 [@media(max-height:720px)]:pt-3">
+        <div className="mt-auto space-y-3 pt-6 text-sm [@media(max-height:720px)]:space-y-2 [@media(max-height:720px)]:pt-3">
           {playing && layout && (
             <button onClick={() => setPlaying(false)} className="block text-xs text-muted hover:text-paper">
               ● playing through every view · stop
@@ -322,7 +323,7 @@ function Message({ title, text }: { title: string; text: string }) {
 function Item({ active, small, onClick, children }: { active: boolean; small?: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
     <button onClick={onClick} aria-pressed={active}
-      className={`group flex w-full items-center gap-2 py-0.5 text-left transition ${small ? "text-sm" : "font-serif text-2xl"} ${active ? "text-paper" : "text-muted hover:text-paper"}`}>
+      className={`group flex w-full items-center gap-2 py-0.5 text-left transition ${small ? "text-sm" : "font-serif text-2xl short:text-xl"} ${active ? "text-paper" : "text-muted hover:text-paper"}`}>
       <span className={`h-px transition-all ${active ? "w-4 bg-paper" : "w-0 bg-muted group-hover:w-2"}`} />
       {children}
     </button>

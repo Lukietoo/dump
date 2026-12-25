@@ -1,5 +1,6 @@
 @import "tailwindcss";
 
+@custom-variant short (@media (max-height: 640px)); /* a small phone, or any phone in landscape */
 @custom-variant sideways (@media (max-height: 480px)); /* a phone in landscape */
 
 :root {
