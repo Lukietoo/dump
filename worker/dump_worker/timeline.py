@@ -41,3 +41,25 @@ def time_layout(times: list[datetime], moment_ids: list[int], cell: float = 0.05
     pos[:, 1] -= (pos[:, 1].max() + pos[:, 1].min()) / 2
     span = np.abs(pos).max() or cell
     return pos / span * 0.95, cell / span * 0.95
+
+
+def tall_time_layout(times: list[datetime], moment_ids: list[int], aspect: float) -> tuple[np.ndarray, float]:
+    """The contact sheet for a narrow screen: labels go above their band instead of beside it, and
+    bands wrap at whatever width draws the photos biggest on a screen `aspect` wide per unit of height."""
+    n = len(times)
+    pos = np.zeros((n, 2))
+    if n == 0:
+        return pos, 1.0
+    bands = [sorted((i for i in range(n) if moment_ids[i] == m), key=lambda i: times[i]) for m in sorted(set(moment_ids))]
+    # in cells: a label keeps its size on screen while cells shrink as a dump grows, so it needs more of them
+    label = 0.45 + 0.035 * np.sqrt(n)
+    rows = lambda cols: [-(-len(b) // cols) for b in bands]  # noqa: E731
+    cols = min(range(1, max(map(len, bands)) + 1), key=lambda c: max(c / aspect, sum(rows(c)) + label * len(bands)))
+    y = 0.0
+    for band, height in zip(bands, rows(cols)):
+        for k, i in enumerate(band):
+            pos[i] = (k % cols, -(y + k // cols))
+        y += height + label
+    pos -= (pos.max(0) + pos.min(0)) / 2
+    scale = 1 / (np.abs(pos).max() + 0.5)
+    return pos * scale, float(scale)

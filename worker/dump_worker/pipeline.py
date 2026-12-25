@@ -209,9 +209,6 @@ def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=
     # ---- layouts -------------------------------------------------------------------------
     times = [datetime.fromisoformat(r["time"]) for r in records]
     moment_ids = timeline.moments(times)
-    people_pos, people_centers, people_cell = layout.island_layout(islands, order=people_keys, scores=scores)
-    uploader_pos, uploader_centers, uploader_cell = layout.island_layout([r["uploader"] for r in records], scores=scores)
-    time_pos, time_cell = timeline.time_layout(times, moment_ids)
 
     # ---- names: moments and regions, by what each has most of versus the whole dump -----------
     tagger = tagger_for(embedder) if records else None
@@ -220,14 +217,11 @@ def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=
     moments_out = []
     for m in sorted(set(moment_ids)):
         idx = [i for i in range(len(records)) if moment_ids[i] == m]
-        pts = time_pos[idx]
         moments_out.append({
             "id": m, "start": min(times[i] for i in idx).isoformat(), "end": max(times[i] for i in idx).isoformat(),
             "count": len(idx),
             # with a single moment there is no "rest of the dump" to stand out from
             "name": tagger.name_group(z[idx], raw[idx]) if tagger and len(set(moment_ids)) > 1 else None,
-            # label sits left of the band's first row
-            "center": [float(pts[:, 0].min()), float(pts[:, 1].max())], "anchor": "right",
         })
 
     # ---- Look: scene features -> named regions -> separated islands ----------------------------
@@ -246,26 +240,42 @@ def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=
             else:
                 by_name[name] = r
                 names[r] = name
-        look, region_tops, look_cell = layout.region_layout(layout.similarity_layout(scene), region_ids, scores)
+        look_ids, look_xy = region_ids, layout.similarity_layout(scene)
     else:
-        look, _, look_cell = layout.region_layout(np.zeros((len(records), 2)), np.zeros(len(records), int), scores)  # too few to split up
-    regions = [{"id": int(r), "name": nm, "count": int((region_ids == r).sum()), "center": region_tops[r]} for r, nm in names.items()]
+        look_ids, look_xy = np.zeros(len(records), int), np.zeros((len(records), 2))  # too few to split up
+    regions = [{"id": int(r), "name": nm, "count": int((region_ids == r).sum())} for r, nm in names.items()]
 
-    color_pos, color_cell = color.color_layout([r["signature"] for r in records])
-    pos = {
-        "similarity": look,
-        "people": people_pos,
-        "time": time_pos,
-        "color": color_pos,
-        "uploader": uploader_pos,
+    # ---- where every photo goes in every view: once for a wide screen, once for a phone ---------
+    uploaders = [r["uploader"] for r in records]
+    signatures = [r["signature"] for r in records]
+    # per view: positions, (label spots,) size of one photo's cell
+    wide = {
+        "similarity": layout.region_layout(look_xy, look_ids, scores),
+        "people": layout.island_layout(islands, people_keys, scores),
+        "time": timeline.time_layout(times, moment_ids),
+        "color": color.color_layout(signatures),
+        "uploader": layout.island_layout(uploaders, None, scores),
     }
+    tall = {
+        "similarity": layout.region_layout(look_xy, look_ids, scores, layout.TALL),
+        "people": layout.island_layout(islands, people_keys, scores, layout.TALL),
+        "time": timeline.tall_time_layout(times, moment_ids, layout.TALL),
+        "color": color.color_layout(signatures, layout.TALL),
+        "uploader": layout.island_layout(uploaders, None, scores, layout.TALL),
+    }
+    for suffix, views in (("", wide), ("_tall", tall)):
+        for r in regions:
+            r["center" + suffix] = views["similarity"][1][r["id"]]
+        for m in moments_out:  # the label starts from the corner of the band's first photo
+            band = views["time"][0][[i for i in range(len(records)) if moment_ids[i] == m["id"]]]
+            m["center" + suffix] = [float(band[:, 0].min()), float(band[:, 1].max())]
 
     people = []
     for pid in range(n_people):
         cands = [(f, face_owner[k][0]) for k, f in enumerate(all_faces) if f.person == pid]
         f, owner = max(cands, key=lambda c: c[0].box[2] * c[0].box[3] * c[0].score)
         people.append({"id": pid, "name": f"Person {pid + 1}", "cover_photo": records[owner]["id"], "cover_box": f.box,
-                       "count": primary.count(pid), "center": people_centers.get(pid)})
+                       "count": primary.count(pid), "center": wide["people"][1].get(pid)})
 
     out_photos = []
     for i, r in enumerate(records):
@@ -274,20 +284,22 @@ def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=
             "faces": [{"box": f["box"], "score": round(f["score"], 3), "person": f.get("person", -1)} for f in r["faces"]],
             "person": primary[i], "moment": moment_ids[i], "region": int(region_ids[i]),
             "dup_group": int(groups[i]), "is_best": best[int(groups[i])] == i, "score": round(scores[i], 3),
-            "pos": {v: [round(float(x), 4) for x in pos[v][i]] for v in VIEWS},
+            "pos": {v: [round(float(x), 4) for x in wide[v][0][i]] for v in VIEWS},
+            "pos_tall": {v: [round(float(x), 4) for x in tall[v][0][i]] for v in VIEWS},
         })
 
     result = {
-        "version": 3,
+        "version": 4,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "views": list(VIEWS),
         # how big one photo can be drawn in each view without touching the next
-        "cells": {"similarity": look_cell, "people": people_cell, "time": time_cell, "color": color_cell, "uploader": uploader_cell},
+        "cells": {v: wide[v][-1] for v in VIEWS},
+        "cells_tall": {v: tall[v][-1] for v in VIEWS},
         "photos": out_photos,
         "people": people,
         "regions": regions,
         "uploaders": [{"name": u, "center": c, "count": sum(1 for r in records if r["uploader"] == u)}
-                      for u, c in uploader_centers.items()],
+                      for u, c in wide["uploader"][1].items()],
         "moments": moments_out,
         "stats": {"photos": len(records), "faces": len(all_faces), "people": n_people, "new": n_new, "unreadable": len(unreadable),
                   "duplicate_groups": int(len(set(groups.tolist()))), "seconds": round(time.time() - t0, 1)},

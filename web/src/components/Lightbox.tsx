@@ -31,7 +31,7 @@ export default function Lightbox({ dump, layout, photo, onClose, onStep }: Props
           initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose}>
           <motion.figure layoutId={photo.id} className="flex max-h-full max-w-5xl flex-col gap-3" onClick={(e) => e.stopPropagation()}>
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={largeUrl(dump, photo.id)} alt="" className="max-h-[78vh] w-auto object-contain" />
+            <img src={largeUrl(dump, photo.id)} alt="" className="max-h-[78dvh] w-auto object-contain" />
             <figcaption className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] uppercase tracking-wider text-muted">
               <span>{formatDate(photo.time)}</span>
               {moment?.name && <span>{moment.name}</span>}

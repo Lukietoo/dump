@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+@custom-variant sideways (@media (max-height: 480px)); /* a phone in landscape */
+
 :root {
   /* "ink" is the page, "paper" is what's printed on it. White page, warm near-black type. */
   --ink: #fbfaf7;

@@ -114,7 +114,9 @@ def test_pipeline_end_to_end(tmp_path):
     assert {u["name"] for u in out["uploaders"]} == {"alex", "sam"}
     for x in p:
         assert set(x["pos"]) == set(VIEWS)
-        assert all(abs(v) <= 1.0001 for xy in x["pos"].values() for v in xy)
+        assert set(x["pos_tall"]) == set(VIEWS)
+        assert all(abs(v) <= 1.0001 for shape in ("pos", "pos_tall") for xy in x[shape].values() for v in xy)
+    assert all(len(m["center"]) == len(m["center_tall"]) == 2 for m in out["moments"])
 
 
 def test_cache_skips_known_photos(tmp_path):
@@ -149,10 +151,11 @@ def cell_size(block):
 
 
 @pytest.mark.parametrize("sizes", [[32, 31, 27, 25, 21, 20, 17, 14, 5], [200, 1, 1, 1], [8] * 30, [3, 2, 1]])
-def test_region_layout_tiles_and_islands_do_not_overlap(sizes):
+@pytest.mark.parametrize("aspect", [layout.WIDE, layout.TALL])
+def test_region_layout_tiles_and_islands_do_not_overlap(sizes, aspect):
     ids = np.repeat(np.arange(len(sizes)), sizes)
     anchor = np.random.default_rng(0).normal(size=(len(sizes), 2))[ids]
-    pos, tops, unit = layout.region_layout(anchor, ids, [0.0] * len(ids))
+    pos, tops, unit = layout.region_layout(anchor, ids, [0.0] * len(ids), aspect)
     assert np.abs(pos).max() <= 1
     cell = cell_size(pos[ids == int(np.argmax(sizes))])
     assert cell == pytest.approx(unit)
@@ -165,6 +168,39 @@ def test_region_layout_tiles_and_islands_do_not_overlap(sizes):
                 assert gap > 1.2 * cell  # tiles are one cell wide, so more than a cell apart = daylight between
                 near = (np.abs(pos[ids == b][:, 0] - x) < cell / 2) & (pos[ids == b][:, 1] > top)
                 assert not near.any() or pos[ids == b][near][:, 1].min() - top > cell  # room for the label
+
+
+def test_tall_views_fit_a_phone_better_than_wide_ones():
+    phone = 0.62  # width / height
+    ids = np.repeat(np.arange(9), [32, 31, 27, 25, 21, 20, 17, 14, 5])
+    t0 = datetime(2026, 7, 4, 12)
+    times = [t0 + timedelta(hours=2 * int(m), minutes=k) for k, m in enumerate(ids)]
+    colors = [[int(c) for c in rgb] for rgb in np.random.default_rng(0).integers(0, 255, (len(ids), 3))]
+
+    def photo_size(pos, cell):
+        w, h = np.ptp(pos, axis=0) + cell
+        return cell / max(w / phone, h)  # as a share of the screen's height
+
+    for wide, tall in [
+        (layout.island_layout(ids.tolist()), layout.island_layout(ids.tolist(), aspect=layout.TALL)),
+        (timeline.time_layout(times, ids.tolist()), timeline.tall_time_layout(times, ids.tolist(), layout.TALL)),
+        (color.color_layout(colors), color.color_layout(colors, layout.TALL)),
+    ]:
+        assert photo_size(tall[0], tall[-1]) > 1.3 * photo_size(wide[0], wide[-1])
+
+
+@pytest.mark.parametrize("sizes", [[23] * 9, [200, 1, 1], [1], [3, 2]])
+def test_tall_time_layout_keeps_order_and_room_for_labels(sizes):
+    ids = np.repeat(np.arange(len(sizes)), sizes).tolist()
+    t0 = datetime(2026, 7, 4, 12)
+    times = [t0 + timedelta(hours=9 * m, minutes=k) for k, m in enumerate(ids)]
+    pos, cell = timeline.tall_time_layout(times, ids, layout.TALL)
+    assert np.abs(pos).max() + cell / 2 <= 1 + 1e-9
+    reading = sorted(range(len(ids)), key=lambda i: (-round(pos[i, 1], 6), pos[i, 0]))
+    assert reading == list(range(len(ids)))  # left to right, top to bottom is time order
+    for m in range(1, len(sizes)):
+        above, below = pos[np.array(ids) == m - 1], pos[np.array(ids) == m]
+        assert above[:, 1].min() - below[:, 1].max() > 1.4 * cell  # a label fits between two moments
 
 
 def test_disc_keeps_the_first_photo_in_the_middle():

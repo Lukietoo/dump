@@ -17,6 +17,7 @@ const AUTOPLAY: [Display, View][] = [...VIEWS.map((v): [Display, View] => ["map"
 const AUTOPLAY_MS = 5000;
 const UPLOAD_BATCH = 12; // photos per request, so a big camera roll shows progress and sorts as it arrives
 const MOSAIC_MIN = 10;
+const EMPTY = "Nothing here yet.";
 
 export default function DumpView() {
   const { id } = useParams<{ id: string }>();
@@ -109,6 +110,9 @@ export default function DumpView() {
     return () => clearInterval(t);
   }, [playing, ready]);
 
+  // on a phone the panel covers the photos, so it steps aside once something is picked
+  const closeOnPhone = useCallback(() => setPanel((p) => (window.matchMedia("(min-width: 768px)").matches ? p : null)), []);
+
   // "\" toggles the panel
   const togglePanel = useCallback(() => setPanel((p) => !(p ?? window.matchMedia("(min-width: 768px)").matches)), []);
   useEffect(() => {
@@ -124,6 +128,7 @@ export default function DumpView() {
     setPlaying(false);
     setDisplay(d);
     if (s) setSort(s);
+    closeOnPhone();
   };
 
   const upload = async (list: FileList | null) => {
@@ -199,7 +204,7 @@ export default function DumpView() {
     : link === "offline" ? ["Can't reach the worker.", "Trying again every few seconds."]
     : status.error ? ["Sorting failed.", "Add photos again to retry."]
     : status.photos || sending ? ["Sorting…", "The first photos show up in a few seconds."]
-    : ["Nothing here yet.", "Add photos from the panel. Anyone with the link can add theirs."];
+    : [EMPTY, "Add photos from the panel. Anyone with the link can add theirs."];
 
   const stageLeft = panel === false ? "left-0" : "left-0 md:left-64";
   const panelPos = panel === null ? "max-md:-translate-x-full max-md:invisible" : panel ? "" : "-translate-x-full invisible";
@@ -217,16 +222,23 @@ export default function DumpView() {
           <Message title="Not enough photos yet." text={`A mosaic needs at least ${MOSAIC_MIN}.`} />
         )}
         {!layout && <Message title={title} text={text} />}
+        {!layout && title === EMPTY && (
+          <button onClick={() => setPanel(true)} className="absolute inset-x-0 top-[62%] mx-auto w-40 bg-paper py-2.5 text-sm text-ink md:hidden">
+            Add photos
+          </button>
+        )}
       </div>
 
       {/* panel toggle, always reachable */}
       <button onClick={togglePanel} aria-label="Toggle panel" title="Toggle panel ( \ )"
-        className="absolute left-4 top-4 z-30 grid h-8 w-8 place-items-center text-paper/70 transition hover:text-paper">
+        className="absolute left-4 top-4 z-30 grid h-8 w-8 place-items-center text-paper/70 transition hover:text-paper max-md:left-2.5 max-md:top-2.5 max-md:h-11 max-md:w-11 max-md:rounded-full max-md:bg-ink/85">
         <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.4">
           <rect x="2" y="3" width="14" height="12" rx="1.5" />
           <line x1="7" y1="3" x2="7" y2="15" />
         </svg>
       </button>
+
+      {panel && <button aria-label="Close panel" onClick={closeOnPhone} className="absolute inset-0 z-10 bg-paper/10 md:hidden" />}
 
       {/* the panel: every control lives here. Hidden, it stays mounted, so a typed name or search isn't lost */}
       <aside className={`no-scrollbar absolute inset-y-0 left-0 z-20 flex w-64 flex-col overflow-y-auto border-r border-line bg-ink/95 px-6 pb-6 pt-16 backdrop-blur [@media(max-height:720px)]:pt-12 transition-[transform,visibility] duration-500 ease-out ${panelPos}`}>
@@ -256,10 +268,16 @@ export default function DumpView() {
             setQuery(e.target.value);
             if (!e.target.value.trim()) setHits(null);
           }}
-          className="mt-7 border-b [@media(max-height:720px)]:mt-4 border-line bg-transparent pb-1.5 text-sm outline-none placeholder:text-muted focus:border-paper/50" />
+          onKeyDown={(e) => {
+            if (e.key !== "Enter") return;
+            e.currentTarget.blur();
+            closeOnPhone();
+          }}
+          className="mt-7 border-b [@media(max-height:720px)]:mt-4 border-line bg-transparent pb-1.5 text-sm max-md:text-base outline-none placeholder:text-muted focus:border-paper/50" />
         {shown?.size === 0 && <p className="mt-1.5 text-xs text-muted">Nothing like that in here.</p>}
 
-        <div className="mt-auto space-y-3 pt-6 text-sm [@media(max-height:720px)]:space-y-2 [@media(max-height:720px)]:pt-3">
+        {/* on short screens this stays in view while the rest of the panel scrolls */}
+        <div className="mt-auto space-y-3 pt-6 text-sm [@media(max-height:720px)]:sticky [@media(max-height:720px)]:-bottom-6 [@media(max-height:720px)]:-mb-6 [@media(max-height:720px)]:space-y-2 [@media(max-height:720px)]:bg-ink [@media(max-height:720px)]:pb-6 [@media(max-height:720px)]:pt-3">
           {playing && layout && (
             <button onClick={() => setPlaying(false)} className="block text-xs text-muted hover:text-paper">
               ● playing through every view · stop
@@ -267,7 +285,7 @@ export default function DumpView() {
           )}
           {note && <p role="status" className="text-xs text-muted">{note}</p>}
           <input ref={nameInput} placeholder="Your name" aria-label="Your name" maxLength={20}
-            className="w-full border-b border-line bg-transparent pb-1.5 outline-none placeholder:text-muted focus:border-paper/50" />
+            className="w-full border-b border-line bg-transparent pb-1.5 max-md:text-base outline-none placeholder:text-muted focus:border-paper/50" />
           <button onClick={() => fileInput.current?.click()} disabled={!!sending || link === "missing"}
             className="w-full bg-paper py-2 text-ink transition hover:opacity-85 disabled:opacity-50">
             {sending ? `Uploading ${sending.done} of ${sending.total}…` : "Add photos"}
