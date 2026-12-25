@@ -185,12 +185,13 @@ export default function DumpView() {
   const pick = useCallback((pid: string) => show(byId.get(pid) ?? null), [byId, show]);
   const step = useCallback((dir: 1 | -1) => {
     if (!layout) return;
-    const list = groupPhotos(layout, sort).flatMap((g) => g.photos); // the order on screen
+    const all = groupPhotos(layout, sort).flatMap((g) => g.photos); // the order on screen
     setOpen((cur) => {
+      const list = cur && shown?.has(cur.id) ? all.filter((p) => shown.has(p.id)) : all; // within a search, stay in its matches
       const k = list.findIndex((p) => p.id === cur?.id);
       return k < 0 ? cur : list[(k + dir + list.length) % list.length];
     });
-  }, [layout, sort]);
+  }, [layout, sort, shown]);
 
   const days = layout?.moments.length ? [layout.moments[0].start, layout.moments[layout.moments.length - 1].end].map(fmtDay) : [];
   const unreadable = layout?.stats.unreadable ?? 0;
@@ -222,7 +223,7 @@ export default function DumpView() {
         {(display === "map" || display === "mosaic") && (
           <PhotoMap dump={id} layout={layout} view={display === "mosaic" ? "mosaic" : sort} highlight={shown} mosaic={mosaic} onPick={pick} onName={rename} />
         )}
-        {layout && display === "gallery" && <Gallery dump={id} layout={layout} sort={sort} highlight={shown} onOpen={show} />}
+        {layout && display === "gallery" && <Gallery dump={id} layout={layout} sort={sort} only={shown} onOpen={show} />}
         {layout && display === "carousel" && <Carousel dump={id} layout={layout} sort={sort} />}
         {layout && display === "mosaic" && layout.photos.length < MOSAIC_MIN && (
           <Message title="Not enough photos yet." text={`A mosaic needs at least ${MOSAIC_MIN}.`} />
