@@ -12,8 +12,11 @@ const GRID = ATLAS / SLOT;
 const DURATION = 1.6; // seconds per transition
 const PILE_HOLD = 0.5; // seconds the opening pile sits still before it sorts itself
 const PILE_WAIT = 4000; // ms to wait for slow thumbnails before sorting anyway
+const HALF = 1.15; // world units from the middle of the stage to its top edge
 // layouts are in [-1, 1]; leave a margin around them
 const FIT_X = 0.95, FIT_Y = 0.86;
+const TALL_BELOW = 0.95; // stages narrower than this (width / height) get the worker's tall arrangement
+const TALL_MARGIN = { side: 12, top: 68, bottom: 24 }; // px: a phone has no room to spare, only the toggle's corner stays clear
 const MAX_TILE = 0.32; // world units (the window is 2.3 tall), so a five-photo dump isn't five posters
 const UPLOADER_COLORS = ["#ff5d73", "#3ec7ff", "#ffd23f", "#7cff6b", "#c77dff", "#ff9f1c"];
 
@@ -26,13 +29,14 @@ const rgb = (hex: string): [number, number, number] => {
 
 const opened = new Set<string>(); // dumps whose pile has played: coming back from another view skips it
 
-/** Where photo i lies in the opening pile: spread evenly over the stage (R2 sequence), slightly askew. */
-const pileSpot = (i: number, aspect: number): [number, number, number] => [
-  (((0.5 + i * 0.754877666) % 1) * 2 - 1) * aspect * 0.93,
+const pileTile = (n: number, aspect: number) => Math.min(0.5, Math.sqrt((7 * aspect) / n));
+
+/** Where photo i of n lies in the opening pile: spread evenly over the stage (R2 sequence), slightly askew. */
+const pileSpot = (i: number, n: number, aspect: number): [number, number, number] => [
+  (((0.5 + i * 0.754877666) % 1) * 2 - 1) * Math.min(aspect * 0.93, aspect * HALF - pileTile(n, aspect) * 0.65), // on the screen, even on a phone
   (((0.5 + i * 0.569840291) % 1) * 2 - 1) * 0.93,
   (((i * 0.618033989) % 1) - 0.5) * 0.9,
 ];
-const pileTile = (n: number, aspect: number) => Math.min(0.5, Math.sqrt((7 * aspect) / n));
 
 const vert = /* glsl */ `
   attribute vec2 aFrom; attribute vec2 aTo; attribute float aSlot; attribute float aDelay;
@@ -77,8 +81,23 @@ type Props = {
   onName?: (person: number, name: string) => void;
 };
 
+/** The part of the stage photos may fill, in world units: half its width, half its height, and its middle. */
+function stageFit(aspect: number, height: number) {
+  if (aspect >= TALL_BELOW) return { x: aspect * FIT_X, y: FIT_Y, middle: 0 };
+  const px = (2 * HALF) / height;
+  const { side, top, bottom } = TALL_MARGIN;
+  return { x: aspect * HALF - side * px, y: HALF - ((top + bottom) / 2) * px, middle: ((bottom - top) / 2) * px };
+}
+
 type Mesh = THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
-type Label = { el: HTMLDivElement; x: number; y: number };
+// where a label hangs from its point: over the middle of an island, left of a row, or over a row's left end
+type Anchor = "top" | "left" | "row";
+const SHIFT: Record<Anchor, string> = {
+  top: "translate(-50%, calc(-100% - 5px))",
+  left: "translate(calc(-100% - 14px), -50%)",
+  row: "translate(0, calc(-100% - 2px))",
+};
+type Label = { el: HTMLDivElement; x: number; y: number; anchor: Anchor };
 
 function makeMesh(count: number, atlas: THREE.Texture): Mesh {
   const base = new THREE.PlaneGeometry(1, 1);
@@ -118,8 +137,8 @@ function dropTiles(st: Stage) {
 }
 
 /** Top-centre of the island made of the photos that match: where its label goes. */
-function islandTop(photos: Photo[], match: (p: Photo) => boolean, key: View): [number, number] | null {
-  const pts = photos.filter(match).map((p) => p.pos[key]);
+function islandTop(photos: Photo[], match: (p: Photo) => boolean, at: (p: Photo) => [number, number]): [number, number] | null {
+  const pts = photos.filter(match).map(at);
   if (!pts.length) return null;
   const xs = pts.map((q) => q[0]);
   return [(Math.min(...xs) + Math.max(...xs)) / 2, Math.max(...pts.map((q) => q[1]))];
@@ -222,7 +241,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
       settle = setTimeout(() => setAspect(w / h), 120);
     };
     const applyCamera = () => {
-      const half = 1.15 / st.zoom;
+      const half = HALF / st.zoom;
       camera.left = -half * st.aspect + st.pan[0]; camera.right = half * st.aspect + st.pan[0];
       camera.top = half + st.pan[1]; camera.bottom = -half + st.pan[1];
       camera.updateProjectionMatrix();
@@ -234,12 +253,13 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     // drag to pan, wheel or pinch to zoom around the pointer
     const pointers = new Map<number, [number, number]>();
     let downAt: [number, number] | null = null;
+    let tapped: string | null = null; // pointer type of a press that just ended without dragging
     const zoomAt = (k: number, cx: number, cy: number) => {
       const r = el.getBoundingClientRect();
       const nx = ((cx - r.left) / r.width) * 2 - 1, ny = 1 - ((cy - r.top) / r.height) * 2;
-      const before = 1.15 / st.zoom;
+      const before = HALF / st.zoom;
       st.zoom = Math.min(12, Math.max(0.5, st.zoom * k));
-      const d = before - 1.15 / st.zoom;
+      const d = before - HALF / st.zoom;
       st.pan = [st.pan[0] + nx * st.aspect * d, st.pan[1] + ny * d];
       applyCamera();
     };
@@ -257,7 +277,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
         const d0 = Math.hypot(was[0] - other[0], was[1] - other[1]), d1 = Math.hypot(now[0] - other[0], now[1] - other[1]);
         if (d0 > 0 && d1 > 0) zoomAt(d1 / d0, (now[0] + other[0]) / 2, (now[1] + other[1]) / 2);
       }
-      const k = 2.3 / st.zoom / el.clientHeight / pointers.size;
+      const k = (2 * HALF) / st.zoom / el.clientHeight / pointers.size;
       st.pan = [st.pan[0] - (now[0] - was[0]) * k, st.pan[1] + (now[1] - was[1]) * k];
       pointers.set(e.pointerId, now);
       applyCamera();
@@ -269,12 +289,21 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     const up = (e: PointerEvent) => {
       const from = pointers.delete(e.pointerId) ? downAt : null;
       downAt = null;
-      if (!from || Math.hypot(e.clientX - from[0], e.clientY - from[1]) > 4 || !st.photos || !pickRef.current) return;
+      const slack = e.pointerType === "touch" ? 10 : 4; // px: fingers wobble
+      tapped = from && Math.hypot(e.clientX - from[0], e.clientY - from[1]) <= slack ? e.pointerType : null;
+    };
+    // Open the photo on click, not on pointerup: a finger's click arrives after its pointerup, so it
+    // would land on the photo that had just opened and close it again.
+    const click = (e: MouseEvent) => {
+      if (!tapped || !st.photos || !pickRef.current) return;
+      const finger = tapped === "touch";
+      tapped = null;
       if ((st.photos.material.uniforms.uAlpha.value as number) < 0.5) return;
       const r = el.getBoundingClientRect();
       const v = new THREE.Vector3(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1, 0).unproject(camera);
       const to = st.photos.geometry.getAttribute("aTo");
-      const half = (st.photos.material.uniforms.uSize.value as number) * 0.55;
+      const reach = finger ? (16 * 2 * HALF) / st.zoom / r.height : 0; // 16 px, as a finger is wider than a small photo
+      const half = Math.max((st.photos.material.uniforms.uSize.value as number) * 0.55, reach);
       let best = -1, bestD = Infinity;
       for (let i = 0; i < st.order.length; i++) {
         const dx = Math.abs(to.getX(i) - v.x), dy = Math.abs(to.getY(i) - v.y);
@@ -287,6 +316,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
       zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
     };
     el.addEventListener("pointerdown", down);
+    el.addEventListener("click", click);
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", cancel);
@@ -304,8 +334,12 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
       const w = el.clientWidth, h = el.clientHeight, v = new THREE.Vector3();
       for (const l of labels.current) {
         v.set(l.x, l.y, 0).project(camera);
-        const shift = l.el.dataset.anchor === "right" ? "translate(calc(-100% - 14px), -50%)" : "translate(-50%, calc(-100% - 5px))";
-        l.el.style.transform = `translate(${((v.x + 1) / 2) * w}px, ${((1 - v.y) / 2) * h}px) ${shift}`;
+        let x = ((v.x + 1) / 2) * w;
+        if (l.anchor === "top" && x > 0 && x < w) { // a label wider than its island mustn't run off the screen
+          const room = l.el.offsetWidth / 2 + 6;
+          x = Math.max(room, Math.min(w - room, x));
+        }
+        l.el.style.transform = `translate(${x}px, ${((1 - v.y) / 2) * h}px) ${SHIFT[l.anchor]}`;
         l.el.style.opacity = String(Math.max(0, (t - 0.6) / 0.4));
       }
       raf = requestAnimationFrame(loop);
@@ -318,6 +352,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", cancel);
       el.removeEventListener("pointerdown", down);
+      el.removeEventListener("click", click);
       el.removeEventListener("wheel", wheel);
       clearTimeout(settle);
       for (const m of [st.photos, st.tiles]) {
@@ -392,15 +427,20 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     const key: View = view === "mosaic" ? "similarity" : view;
     const uploaders = layout.uploaders.map((u) => u.name);
     // One scale for both axes, so grids stay square and islands stay round: as big as fits, up to MAX_TILE.
-    const unit = layout.cells[key];
-    const maxX = Math.max(1e-3, ...photos.map((p) => Math.abs(p.pos[key][0])));
-    const maxY = Math.max(1e-3, ...photos.map((p) => Math.abs(p.pos[key][1])));
-    const scale = Math.min((aspect * FIT_X) / maxX, FIT_Y / maxY, MAX_TILE / unit);
-    const world = photos.map((p) => [p.pos[key][0] * scale, p.pos[key][1] * scale] as [number, number]);
+    const tall = aspect < TALL_BELOW && !!layout.cells_tall;
+    const at = (p: Photo) => (tall && p.pos_tall ? p.pos_tall : p.pos)[key];
+    const unit = (tall ? layout.cells_tall! : layout.cells)[key];
+    const box = labelHost.current!;
+    const fit = stageFit(aspect, box.clientHeight);
+    const edge = aspect < TALL_BELOW ? unit / 2 : 0; // the tight phone margins are measured from the photos' edges
+    const maxX = Math.max(1e-3, ...photos.map((p) => Math.abs(at(p)[0]))) + edge;
+    const maxY = Math.max(1e-3, ...photos.map((p) => Math.abs(at(p)[1]))) + edge;
+    const scale = Math.min(fit.x / maxX, fit.y / maxY, MAX_TILE / unit);
+    const world = photos.map((p) => [at(p)[0] * scale, at(p)[1] * scale + fit.middle] as [number, number]);
     let moved = false; // a rename or a refresh that leaves every photo in place shouldn't replay the move
     photos.forEach((p, i) => {
       const to = world[i];
-      const spot = pileSpot(i, aspect);
+      const spot = pileSpot(i, n, aspect);
       const from = pile ? spot : back ? to : nowPos.get(p.id) ?? [0, 0]; // photos added later burst out of the middle
       g.getAttribute("aTilt").setX(i, pile ? spot[2] : nowTilt.get(p.id) ?? 0);
       moved ||= (!back && !nowPos.has(p.id)) || Math.hypot(to[0] - from[0], to[1] - from[1]) > 1e-3;
@@ -408,7 +448,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
       g.getAttribute("aTo").setXY(i, to[0], to[1]);
       g.getAttribute("aSlot").setX(i, st.slots.get(p.id) ?? 0);
       // stagger along the destination so motion reads as a sweep
-      g.getAttribute("aDelay").setX(i, (p.pos[key][0] + 1) / 2 * 0.7 + Math.random() * 0.3);
+      g.getAttribute("aDelay").setX(i, (at(p)[0] + 1) / 2 * 0.7 + Math.random() * 0.3);
       g.getAttribute("aTint").setXYZ(i, ...rgb(UPLOADER_COLORS[Math.max(0, uploaders.indexOf(p.uploader)) % UPLOADER_COLORS.length]));
     });
     for (const a of ["aFrom", "aTo", "aSlot", "aDelay", "aTint", "aTilt"]) g.getAttribute(a).needsUpdate = true;
@@ -427,15 +467,15 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     else if (moved) st.tStart = st.clock.getElapsedTime();
 
     // island labels (people / uploader), drawn as DOM so the text stays crisp
-    const box = labelHost.current!;
     box.replaceChildren();
+    const small = box.clientWidth < 640 || box.clientHeight < 480;
     const when = (iso: string) => new Date(iso).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" });
     const byId = new Map(photos.map((p) => [p.id, p]));
     const above = (match: (p: Photo) => boolean) => {
-      const c = islandTop(photos, match, key);
+      const c = islandTop(photos, match, at);
       return c && ([c[0], c[1] + unit / 2] as [number, number]);
     };
-    type Item = { text: string; c: [number, number] | null; right?: boolean; person?: Layout["people"][number] };
+    type Item = { text: string; c: [number, number] | null; person?: Layout["people"][number] };
     const items: Item[] =
       view === "people"
         ? [
@@ -446,27 +486,29 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
         : view === "uploader"
           ? layout.uploaders.map((u) => ({ text: u.name, c: above((q) => q.uploader === u.name) }))
           : view === "similarity"
-            ? layout.regions.map((r) => ({ text: r.name, c: r.center }))
+            ? layout.regions.map((r) => ({ text: r.name, c: (tall && r.center_tall) || r.center }))
             : view === "time"
-              ? layout.moments.map((m) => ({ text: m.name ? `${m.name}, ${when(m.start)}` : when(m.start), c: m.center, right: true }))
+              ? layout.moments.map((m) => ({ text: m.name ? `${m.name}, ${when(m.start)}` : when(m.start), c: (tall && m.center_tall) || m.center }))
               : [];
-    labels.current = items.flatMap(({ text, c, right, person }) => {
+    const anchor: Anchor = view !== "time" ? "top" : tall ? "row" : "left";
+    // time labels are placed from the middle of the row's first photo, the others from their island's top edge
+    const nudge = { top: [0, 0], left: [-unit / 2, 0], row: [-unit / 2, unit / 2] }[anchor];
+    labels.current = items.flatMap(({ text, c, person }) => {
       if (!c) return [];
       const el = document.createElement("div");
-      if (right) el.dataset.anchor = "right";
-      el.className = "absolute left-0 top-0 flex items-center gap-1 whitespace-nowrap font-serif text-xs italic text-paper md:gap-2 md:text-lg [text-shadow:0_0_6px_#fbfaf7,0_0_12px_#fbfaf7]";
+      el.className = `absolute left-0 top-0 flex items-center whitespace-nowrap font-serif italic text-paper [text-shadow:0_0_6px_#fbfaf7,0_0_12px_#fbfaf7] ${small ? "gap-1 text-xs" : "gap-2 text-lg"}`;
       const cover = person && byId.get(person.cover_photo);
-      if (cover) el.appendChild(faceChip(dump, cover, person.cover_box, box.clientWidth < 640 ? 20 : 34));
+      if (cover) el.appendChild(faceChip(dump, cover, person.cover_box, small ? 20 : 34));
       const label = document.createElement(person ? "button" : "span");
       label.textContent = text; // user-provided names: textContent, never innerHTML
       if (person) {
-        label.className = "pointer-events-auto cursor-text decoration-muted decoration-dotted underline-offset-4 hover:underline";
+        label.className = "pointer-events-auto -m-2 cursor-text p-2 decoration-muted decoration-dotted underline-offset-4 hover:underline";
         label.title = "Click to name";
         label.onclick = () => editName(label, person.named ? person.name : "", (name) => nameRef.current?.(person.id, name));
       }
       el.appendChild(label);
       box.appendChild(el);
-      return [{ el, x: (c[0] - (right ? unit / 2 : 0)) * scale, y: c[1] * scale }];
+      return [{ el, anchor, x: (c[0] + nudge[0]) * scale, y: (c[1] + nudge[1]) * scale + fit.middle }];
     });
     return () => clearTimeout(late);
   }, [dump, layout, view, aspect]);
@@ -515,8 +557,9 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     // each tile peels off its photo where that photo was on screen, at that photo's size
     const src = st.photos!, at = src.geometry.getAttribute("aFrom");
     const index = new Map(st.order.map((id, i) => [id, i]));
-    const side = Math.min((2 * FIT_Y) / mosaic.rows, (2 * aspect * FIT_X) / mosaic.cols);
-    const w0 = -(mosaic.cols * side) / 2, h0 = (mosaic.rows * side) / 2;
+    const fit = stageFit(aspect, host.current!.clientHeight);
+    const side = Math.min((2 * fit.y) / mosaic.rows, (2 * fit.x) / mosaic.cols);
+    const w0 = -(mosaic.cols * side) / 2, h0 = (mosaic.rows * side) / 2 + fit.middle;
     mosaic.cells.forEach((id, i) => {
       const r = Math.floor(i / mosaic.cols), c = i % mosaic.cols;
       const k = index.get(id);

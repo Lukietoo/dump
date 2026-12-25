@@ -36,9 +36,9 @@ def signature_color(colors: list[dict]) -> list[int]:
     return best
 
 
-def color_layout(sig_colors: list[list[int]]) -> tuple[np.ndarray, float]:
+def color_layout(sig_colors: list[list[int]], aspect: float = 1.6) -> tuple[np.ndarray, float]:
     """A sorted swatch grid: hue runs through the grid in reading order, greys collect at the end,
-    so the whole dump reads as one gradient. Returns positions and the size of one photo's cell."""
+    so the whole dump reads as one gradient. `aspect` is the grid's width / height. Returns positions and the size of one photo's cell."""
     n = len(sig_colors)
     pos = np.zeros((n, 2))
     if n == 0:
@@ -50,7 +50,7 @@ def color_layout(sig_colors: list[list[int]]) -> tuple[np.ndarray, float]:
         # rotate the hue circle so the seam sits in magenta, a rare photo color
         keys.append((1 if grey else 0, v if grey else (h + 0.08) % 1.0, -v))
     order = sorted(range(n), key=lambda i: keys[i])
-    cols = int(np.ceil(np.sqrt(n * 1.6)))
+    cols = int(np.ceil(np.sqrt(n * aspect)))
     for rank, i in enumerate(order):
         r, c = divmod(rank, cols)
         pos[i] = (c, -r)

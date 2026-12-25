@@ -59,9 +59,10 @@ export default function Carousel({ dump, layout, sort }: Props) {
   const bench = layout.photos.filter((p) => p.is_best && !inSlides.has(p.id)).sort((a, b) => b.score - a.score).slice(0, 30);
   const cur = slides[i];
 
+  // On a phone held sideways the slide goes beside its controls, or there'd be no height left for it.
   return (
-    <div className="absolute inset-0 flex flex-col items-center justify-center gap-6 px-6 pb-8 pt-16">
-      <div ref={frame} className="relative aspect-[4/5] w-[min(440px,82vw,calc((100vh-260px)*0.8))] overflow-hidden bg-line">
+    <div className="absolute inset-0 flex flex-col items-center justify-center gap-6 px-6 pb-8 pt-16 sideways:flex-row sideways:py-6 sideways:pl-16">
+      <div ref={frame} className="relative aspect-[4/5] w-[min(440px,82vw,calc((100dvh-260px)*0.8))] overflow-hidden bg-line sideways:shrink-0 sideways:w-[calc((100dvh-48px)*0.8)]">
         <motion.div
           className="flex h-full cursor-grab active:cursor-grabbing"
           style={{ x, width: w * slides.length }}
@@ -85,31 +86,33 @@ export default function Carousel({ dump, layout, sort }: Props) {
         </span>
       </div>
 
-      <div className="flex gap-1.5">
-        {slides.map((p, k) => (
-          <button key={p.id} onClick={() => setI(k)} aria-label={`slide ${k + 1}`}
-            className={`h-1.5 rounded-full transition-all ${k === i ? "w-5 bg-paper" : "w-1.5 bg-paper/30"}`} />
-        ))}
-      </div>
-
-      {cur && (
-        <p className="font-mono text-[11px] uppercase tracking-wider text-muted">
-          {formatTime(cur.time)} · shot by {cur.uploader} ·{" "}
-          <a href={carouselUrl(dump, slides.map((p) => p.id))} className="text-paper underline underline-offset-4 hover:opacity-70">save slides</a>
-        </p>
-      )}
-
-      <div className="w-full max-w-3xl">
-        {bench.length > 0 && <p className="mb-2 text-center text-xs text-muted">Tap a photo to swap it into slide {i + 1}</p>}
-        <div className="no-scrollbar flex gap-1 overflow-x-auto">
-          {bench.map((p) => (
-            <button key={p.id} className="h-14 w-14 shrink-0 overflow-hidden opacity-70 transition hover:opacity-100"
-              aria-label={`use this photo for slide ${i + 1}`}
-              onClick={() => { setEdited(true); setSlides((s) => s.map((q, k) => (k === i ? p : q))); }}>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={thumbUrl(dump, p.id)} alt="" className="h-full w-full object-cover" />
-            </button>
+      <div className="contents sideways:flex sideways:min-w-0 sideways:flex-col sideways:items-center sideways:gap-5">
+        <div className="flex gap-1.5">
+          {slides.map((p, k) => (
+            <button key={p.id} onClick={() => setI(k)} aria-label={`slide ${k + 1}`}
+              className={`h-1.5 rounded-full transition-all ${k === i ? "w-5 bg-paper" : "w-1.5 bg-paper/30"}`} />
           ))}
+        </div>
+
+        {cur && (
+          <p className="text-center font-mono text-[11px] uppercase tracking-wider text-muted">
+            {formatTime(cur.time)} · shot by {cur.uploader} ·{" "}
+            <a href={carouselUrl(dump, slides.map((p) => p.id))} className="whitespace-nowrap text-paper underline underline-offset-4 hover:opacity-70">save slides</a>
+          </p>
+        )}
+
+        <div className="w-full max-w-3xl">
+          {bench.length > 0 && <p className="mb-2 text-center text-xs text-muted">Tap a photo to swap it into slide {i + 1}</p>}
+          <div className="no-scrollbar flex gap-1 overflow-x-auto">
+            {bench.map((p) => (
+              <button key={p.id} className="h-14 w-14 shrink-0 overflow-hidden opacity-70 transition hover:opacity-100"
+                aria-label={`use this photo for slide ${i + 1}`}
+                onClick={() => { setEdited(true); setSlides((s) => s.map((q, k) => (k === i ? p : q))); }}>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={thumbUrl(dump, p.id)} alt="" className="h-full w-full object-cover" />
+              </button>
+            ))}
+          </div>
         </div>
       </div>
     </div>

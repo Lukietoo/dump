@@ -8,6 +8,10 @@ import numpy as np
 
 GOLDEN_ANGLE = math.pi * (3 - math.sqrt(5))
 
+# width / height a layout aims to fill: every view is laid out once for each, the frontend picks one
+WIDE = 1.45  # a laptop window minus the panel
+TALL = 0.62  # a phone held upright
+
 
 def normalize(xy: np.ndarray, margin: float = 0.05) -> np.ndarray:
     """Center and scale points into [-1+margin, 1-margin], keeping aspect ratio."""
@@ -66,7 +70,8 @@ def similarity_layout(emb: np.ndarray, seed: int = 42) -> np.ndarray:
     return normalize(declutter(xy, thumb_spacing(n) * 0.9))
 
 
-def island_layout(labels: list, order: list | None = None, scores: list[float] | None = None) -> tuple[np.ndarray, dict, float]:
+def island_layout(labels: list, order: list | None = None, scores: list[float] | None = None,
+                  aspect: float = WIDE) -> tuple[np.ndarray, dict, float]:
     """One island per label (people, uploaders), neighbours in `order` placed next to each other.
 
     Returns positions, {label: [cx, top_y]} so the frontend can place a label, and the cell size.
@@ -81,7 +86,7 @@ def island_layout(labels: list, order: list | None = None, scores: list[float] |
     ids = np.array([kid[lab] for lab in labels])
     a = 2 * np.pi * ids / len(keys) + np.pi / 2
     ring = np.stack([-np.cos(a), np.sin(a)], axis=1) if len(keys) > 1 else np.zeros((n, 2))
-    pos, tops, cell = region_layout(ring, ids, list(scores) if scores is not None else [0.0] * n)
+    pos, tops, cell = region_layout(ring, ids, list(scores) if scores is not None else [0.0] * n, aspect)
     return pos, {k: tops[kid[k]] for k in keys}, cell
 
 
@@ -147,10 +152,8 @@ def disc(n: int) -> np.ndarray:
     return best[1] - (best[1].max(0) + best[1].min(0)) / 2
 
 
-ASPECT = 1.45  # width / height the islands aim to fill together (a laptop window minus the panel)
-
-
-def region_layout(anchor_xy: np.ndarray, region_ids: np.ndarray, scores: list[float]) -> tuple[np.ndarray, dict, float]:
+def region_layout(anchor_xy: np.ndarray, region_ids: np.ndarray, scores: list[float],
+                  aspect: float = WIDE) -> tuple[np.ndarray, dict, float]:
     """Separated islands, one per region: each a round block of its photos (best shot in the middle).
 
     Islands start where their photos sit on the map, are pulled together and pushed apart until none
@@ -183,7 +186,7 @@ def region_layout(anchor_xy: np.ndarray, region_ids: np.ndarray, scores: list[fl
     start = np.array([np.asarray(anchor_xy)[region_ids == r].mean(0) for r in keys], np.float64)
     start = (start - start.mean(0)) * radius.sum()  # spread out, keeping each island's direction
     start += np.random.default_rng(0).normal(0, 1e-3, start.shape)  # two islands can share an anchor
-    pull = 0.05 * np.array([1 / ASPECT, ASPECT])
+    pull = 0.05 * np.array([1 / aspect, aspect])
     best_size, centers = np.inf, start
     for turn in np.arange(0, np.pi, np.pi / 8) if len(keys) > 1 else [0.0]:  # which way up is arbitrary: keep the turn that fits best
         cos, sin = np.cos(turn), np.sin(turn)
@@ -192,8 +195,8 @@ def region_layout(anchor_xy: np.ndarray, region_ids: np.ndarray, scores: list[fl
             c = separate(c * (1 - pull), 3)
         c = separate(c, 3000)
         w, h = (c + radius[:, None]).max(0) - (c - radius[:, None]).min(0)
-        if max(w / ASPECT, h) < best_size - 1e-6:
-            best_size, centers = max(w / ASPECT, h), c
+        if max(w / aspect, h) < best_size - 1e-6:
+            best_size, centers = max(w / aspect, h), c
 
     pos = np.zeros((n, 2))
     tops = {}

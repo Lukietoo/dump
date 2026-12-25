@@ -21,16 +21,18 @@ export type Photo = {
   is_best: boolean;
   faces: { box: number[]; score: number; person: number }[];
   pos: Record<View, [number, number]>;
+  pos_tall?: Record<View, [number, number]>; // the same views arranged for a phone; missing on dumps sorted before it existed
 };
 
 export type Layout = {
   version: number;
   cells: Record<View, number>;
+  cells_tall?: Record<View, number>;
   photos: Photo[];
   people: { id: number; name: string; named?: boolean; cover_photo: string; cover_box: number[]; count: number; center: [number, number] | null }[];
   uploaders: { name: string; center: [number, number]; count: number }[];
-  regions: { id: number; name: string; count: number; center: [number, number] }[];
-  moments: { id: number; start: string; end: string; count: number; name: string | null; center: [number, number] }[];
+  regions: { id: number; name: string; count: number; center: [number, number]; center_tall?: [number, number] }[];
+  moments: { id: number; start: string; end: string; count: number; name: string | null; center: [number, number]; center_tall?: [number, number] }[];
   stats: Record<string, number>;
 };
 
