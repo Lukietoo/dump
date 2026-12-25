@@ -1,9 +1,15 @@
 "use client";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import DumpView from "@/components/DumpView";
 import { api } from "@/lib/api";
+import { DEMO } from "@/lib/demo";
 
-export default function Home() {
+export default function Page() {
+  return DEMO ? <DumpView /> : <Home />; // the hosted demo opens straight on the photos
+}
+
+function Home() {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");

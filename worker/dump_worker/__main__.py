@@ -3,6 +3,7 @@
   python -m dump_worker models                      # download face models into ./models
   python -m dump_worker run photos/ -o out/         # one dump; subfolders of photos/ = uploaders
   python -m dump_worker mosaic out/ <photo_id>      # render a mosaic of one photo from the rest
+  python -m dump_worker export out/ ../web/public/demo --mosaic <photo_id>   # files for the GitHub Pages demo
 """
 from __future__ import annotations
 
@@ -56,6 +57,14 @@ def cmd_mosaic(args):
     print("wrote", dst, img.size)
 
 
+def cmd_export(args):
+    from .embed import ClipEmbedder
+    from .export import export_static
+
+    found = export_static(args.out, args.dest, ClipEmbedder(), args.mosaic)
+    print("wrote", args.dest, "- searches that find nothing:", [q for q, ids in found.items() if not ids] or "none")
+
+
 def main():
     ap = argparse.ArgumentParser(prog="dump_worker")
     sub = ap.add_subparsers(required=True)
@@ -73,6 +82,11 @@ def main():
     z.add_argument("photo_id")
     z.add_argument("--cols", type=int, default=48)
     z.set_defaults(fn=cmd_mosaic)
+    x = sub.add_parser("export")
+    x.add_argument("out")
+    x.add_argument("dest")
+    x.add_argument("--mosaic", required=True, help="id of the photo the mosaic rebuilds")
+    x.set_defaults(fn=cmd_export)
     args = ap.parse_args()
     args.fn(args)
 

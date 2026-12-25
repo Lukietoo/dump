@@ -1,4 +1,5 @@
 """Fast tests: no model downloads. A fake embedder stands in for CLIP."""
+import json
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -7,6 +8,7 @@ from PIL import Image
 
 from dump_worker import color, layout, mosaic, timeline
 from dump_worker.embed import search
+from dump_worker.export import export_static
 from dump_worker.faces import Face, cluster_people
 from dump_worker.imageio import capture_time, list_images, load_rgb
 from dump_worker.labels import Tagger
@@ -117,6 +119,32 @@ def test_pipeline_end_to_end(tmp_path):
         assert set(x["pos_tall"]) == set(VIEWS)
         assert all(abs(v) <= 1.0001 for shape in ("pos", "pos_tall") for xy in x[shape].values() for v in xy)
     assert all(len(m["center"]) == len(m["center_tall"]) == 2 for m in out["moments"])
+
+
+def test_static_export_has_everything_the_page_asks_for(tmp_path):
+    class WithText(FakeEmbedder):
+        def text(self, q):  # "red" finds the red photo, anything else finds nothing
+            return self.images([solid((200, 40, 40))])[0] * (1 if q == "red" else -1)
+
+    paths = []
+    for k, rgb in enumerate([(200, 40, 40), (40, 40, 200), (40, 200, 40)]):
+        paths.append(tmp_path / f"s{k}.jpg")
+        solid(rgb).save(paths[-1])
+    out = process([PhotoIn(p) for p in paths], tmp_path / "out", FakeEmbedder(), None, log=lambda *_: None)
+    ids = {p["file"]: p["id"] for p in out["photos"]}
+    red = next(i for f, i in ids.items() if "s0" in f)
+    dest = tmp_path / "demo"
+    found = export_static(tmp_path / "out", dest, WithText(), red, searches=["red", "nothing"], cols=8)
+    assert red in found["red"] and found["nothing"] == []
+    assert json.loads((dest / "search.json").read_text()) == found
+    assert json.loads((dest / "layout.json").read_text())["photos"] == out["photos"]
+    view = json.loads((dest / "mosaic.json").read_text())
+    assert len(view["cells"]) == len(view["colors"]) == view["rows"] * view["cols"]
+    assert set(view["cells"]) <= set(ids.values()) - {red}
+    for size in ("thumbs", "large"):
+        assert {f.stem for f in (dest / size).iterdir()} == set(ids.values())
+    with pytest.raises(ValueError):
+        export_static(tmp_path / "out", dest, WithText(), "nope", searches=[])
 
 
 def test_cache_skips_known_photos(tmp_path):

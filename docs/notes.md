@@ -23,6 +23,12 @@ notebooks/  Colab notebook that generates the AI demo dump
 demo/       films the 30-second demo loop, frame by frame
 ```
 
+## The hosted demo
+
+GitHub Pages only serves files, so the demo is a dump sorted ahead of time. `python -m dump_worker export` saves the layout, the photos, one mosaic and about 50 searches, and `npm run build:demo` builds the same site to read those files instead of asking the worker. Uploading and saving slides are left out, and names you give people last until you leave the page.
+
+`demo/publish_pages.sh` builds it and pushes it to the `gh-pages` branch, which is also where its photos are kept.
+
 ## Demo data
 
 The demo dump is AI-generated (no real people): `notebooks/generate_demo_dump.ipynb` makes ~230 photos of a fake weekend trip with 5 made-up friends on a Colab GPU, using RealVisXL Lightning + IP-Adapter FaceID to keep each face the same across shots. IP-Adapter FaceID and InsightFace weights are for non-commercial research use.

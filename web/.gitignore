@@ -20,6 +20,9 @@
 # production
 /build
 
+# the demo's photos, kept on the gh-pages branch
+/public/demo/
+
 # misc
 .DS_Store
 *.pem

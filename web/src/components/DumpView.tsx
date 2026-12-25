@@ -3,6 +3,7 @@ import dynamic from "next/dynamic";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, VIEWS, type Layout, type MosaicPlan, type Photo, type Status, type View } from "@/lib/api";
+import { CODE_URL, DEMO } from "@/lib/demo";
 import { groupPhotos, mosaicTarget } from "@/lib/groups";
 import Carousel from "./Carousel";
 import Gallery from "./Gallery";
@@ -20,7 +21,7 @@ const MOSAIC_MIN = 10;
 const EMPTY = "Nothing here yet.";
 
 export default function DumpView() {
-  const { id } = useParams<{ id: string }>();
+  const { id = "demo" } = useParams<{ id?: string }>(); // the hosted demo lives at the front page
   const [layout, setLayout] = useState<Layout | null>(null);
   const [status, setStatus] = useState<Status>({ photos: 0, sorted: 0, processing: false, version: 0, error: null });
   const [link, setLink] = useState<"ok" | "missing" | "offline">("ok");
@@ -31,6 +32,7 @@ export default function DumpView() {
   const [mosaic, setMosaic] = useState<MosaicPlan | null>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<Set<string> | null>(null);
+  const [noAnswer, setNoAnswer] = useState(false);
   const [open, setOpen] = useState<Photo | null>(null);
   const [sending, setSending] = useState<{ done: number; total: number } | null>(null);
   const [note, setNote] = useState("");
@@ -89,9 +91,13 @@ export default function DumpView() {
     const t = setTimeout(async () => {
       try {
         const res = await api.search(id, q);
-        if (live) setHits(new Set(res.map((r) => r.id)));
+        if (!live) return;
+        setHits(new Set(res.map((r) => r.id)));
+        setNoAnswer(false);
       } catch {
-        if (live) setHits(null);
+        if (!live) return;
+        setHits(null);
+        setNoAnswer(true);
       }
     }, 250);
     return () => { live = false; clearTimeout(t); };
@@ -190,7 +196,7 @@ export default function DumpView() {
   const unreadable = layout?.stats.unreadable ?? 0;
   const lines = [
     layout
-      ? `${count(layout.photos.length, "photo")}, ${count(layout.stats.people, "person", "people")}, ${layout.uploaders.length} of you`
+      ? `${count(layout.photos.length, "photo")}, ${count(layout.stats.people, "person", "people")}, ${layout.uploaders.length} ${DEMO ? "friends" : "of you"}`
       : count(status.photos, "photo"),
     [...new Set(days)].join(" to "),
     !layout ? ""
@@ -264,11 +270,14 @@ export default function DumpView() {
           </div>
         )}
 
-        <input placeholder="Find a photo…" aria-label="Find a photo" value={query}
+        <input placeholder={DEMO ? "Try “pancakes”" : "Find a photo…"} aria-label="Find a photo" value={query}
           onChange={(e) => {
             setPlaying(false);
             setQuery(e.target.value);
-            if (!e.target.value.trim()) setHits(null);
+            if (!e.target.value.trim()) {
+              setHits(null);
+              setNoAnswer(false);
+            }
           }}
           onKeyDown={(e) => {
             if (e.key !== "Enter") return;
@@ -277,6 +286,11 @@ export default function DumpView() {
           }}
           className="mt-7 border-b [@media(max-height:720px)]:mt-4 border-line bg-transparent pb-1.5 text-sm max-md:text-base outline-none placeholder:text-muted focus:border-paper/50" />
         {shown?.size === 0 && <p className="mt-1.5 text-xs text-muted">Nothing like that in here.</p>}
+        {noAnswer && (
+          <p className="mt-1.5 text-xs text-muted">
+            {DEMO ? "This demo only knows some words. Try sunset, tacos or red hair." : "Search isn't answering right now."}
+          </p>
+        )}
 
         <div className="mt-auto space-y-3 pt-6 text-sm [@media(max-height:720px)]:space-y-2 [@media(max-height:720px)]:pt-3">
           {playing && layout && (
@@ -285,16 +299,25 @@ export default function DumpView() {
             </button>
           )}
           {note && <p role="status" className="text-xs text-muted">{note}</p>}
-          <input ref={nameInput} placeholder="Your name" aria-label="Your name" maxLength={20}
-            className="w-full border-b border-line bg-transparent pb-1.5 max-md:text-base outline-none placeholder:text-muted focus:border-paper/50" />
-          <button onClick={() => fileInput.current?.click()} disabled={!!sending || link === "missing"}
-            className="w-full bg-paper py-2 text-ink transition hover:opacity-85 disabled:opacity-50">
-            {sending ? `Uploading ${sending.done} of ${sending.total}…` : "Add photos"}
-          </button>
-          <input ref={fileInput} type="file" accept="image/*,.heic,.heif" multiple hidden onChange={(e) => upload(e.target.files)} />
-          <button onClick={copyLink} className="w-full text-left text-xs text-muted hover:text-paper">
-            {copied ? "Link copied" : "Copy invite link"}
-          </button>
+          {DEMO ? (
+            <>
+              <p className="text-xs leading-relaxed text-muted">These photos are AI-generated. To sort your own, run it on your computer.</p>
+              <a href={CODE_URL} className="block w-full bg-paper py-2 text-center text-ink transition hover:opacity-85">Get the code</a>
+            </>
+          ) : (
+            <>
+              <input ref={nameInput} placeholder="Your name" aria-label="Your name" maxLength={20}
+                className="w-full border-b border-line bg-transparent pb-1.5 max-md:text-base outline-none placeholder:text-muted focus:border-paper/50" />
+              <button onClick={() => fileInput.current?.click()} disabled={!!sending || link === "missing"}
+                className="w-full bg-paper py-2 text-ink transition hover:opacity-85 disabled:opacity-50">
+                {sending ? `Uploading ${sending.done} of ${sending.total}…` : "Add photos"}
+              </button>
+              <input ref={fileInput} type="file" accept="image/*,.heic,.heif" multiple hidden onChange={(e) => upload(e.target.files)} />
+              <button onClick={copyLink} className="w-full text-left text-xs text-muted hover:text-paper">
+                {copied ? "Link copied" : "Copy invite link"}
+              </button>
+            </>
+          )}
         </div>
       </aside>
 
