@@ -32,7 +32,6 @@ Tests: `cd worker && pytest -q`.
 
 ## What doesn't work well
 
-- The map is small on phones.
 - Faces it can't place go into a "not sure who" pile instead of a guess.
 - It has only been measured on AI-generated demo photos, not a real trip.
 
