@@ -24,6 +24,7 @@ test("moments and both time layouts match Python", () => {
   const wide = timeLayout(times, golden.moments), tall = tallTimeLayout(times, golden.moments, 0.62);
   close(wide.pos, golden.time.pos);
   close(tall.pos, golden.time_tall.pos);
+  close(timeLayout(times, times.map(() => 0)).pos, golden.time_one.pos); // photos without dates
   assert.ok(Math.abs(wide.cell - golden.time.cell) < 1e-9 && Math.abs(tall.cell - golden.time_tall.cell) < 1e-9);
 });
 
@@ -135,11 +136,33 @@ for (const n of [0, 1, 2, 3, 7, 8, 30, 120, 300])
 
 test("Look groups by place, People by person, whatever order the photos come in", () => {
   const photos = trip(120), { layout } = sortDump(photos, tags);
-  const places = layout.regions.filter((r) => r.name.startsWith("place"));
-  assert.equal(new Set(places.map((r) => r.name[6])).size, 4);
+  const places = layout.regions.filter((r) => r.name?.startsWith("place"));
+  assert.equal(new Set(places.map((r) => r.name![6])).size, 4);
   assert.ok(places.reduce((n, r) => n + r.count, 0) > 90, "most photos are in a named group");
-  for (const r of places) assert.equal(new Set(layout.photos.filter((p) => p.region === r.id).map((p) => p.file)).size, 1, r.name);
+  for (const r of places) assert.equal(new Set(layout.photos.filter((p) => p.region === r.id).map((p) => p.file)).size, 1, r.name!);
   assert.equal(layout.people.length, 3);
   assert.deepEqual(layout.people.map((p) => p.count), [32, 32, 28]);
   assert.deepEqual(sortDump([...photos].reverse(), tags).layout, layout);
+});
+
+test("a small set finds its own number of places, with or without words for them", () => {
+  const rng = random(5), centers = Array.from({ length: 8 }, () => vector(rng));
+  for (const [places, each] of [[8, 3], [2, 12], [5, 5]]) {
+    const photos = trip(places * each).map((p, i) => ({
+      ...p, file: `${i % places}`, faces: [], time: "2026-07-11T12:00:00", colors: [{ hex: "#808080", rgb: [128, 128, 128] as [number, number, number], share: 1 }], vec: unit(centers[i % places].map((v) => v + gauss(rng) * 0.3)),
+    }));
+    const { layout } = sortDump(photos, []); // no words at all, so no group gets a name
+    assert.equal(layout.regions.length, places);
+    for (const r of layout.regions) {
+      assert.equal(r.name, null);
+      assert.equal(new Set(layout.photos.filter((p) => p.region === r.id).map((p) => p.file)).size, 1);
+    }
+  }
+});
+
+test("photos that lost their dates are still grouped by place, not by who is in them", () => {
+  const { layout } = sortDump(trip(120).map((p) => ({ ...p, time: "2026-07-11T12:00:00" })), tags);
+  assert.equal(layout.moments.length, 1);
+  assert.ok(layout.regions.length >= 4);
+  for (const r of layout.regions) assert.equal(new Set(layout.photos.filter((p) => p.region === r.id).map((p) => p.file)).size, 1);
 });

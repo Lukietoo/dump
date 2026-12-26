@@ -1,5 +1,5 @@
 // Where every photo goes. Same rules as worker/dump_worker/layout.py; everything is in roughly [-1, 1].
-import { dot, kmeans, mean, median, random } from "./math.ts";
+import { dist2, dot, kmeans, mean, median, random } from "./math.ts";
 import type { Placed, XY } from "./types.ts";
 
 // width / height a layout aims to fill: every view is laid out once for each, the page picks one
@@ -20,10 +20,35 @@ export function duplicateGroups(vecs: Float32Array[], threshold: number): number
   });
 }
 
+const SMALL_SET = 72; // photos below which the number of groups is read off the photos instead of a rule
+
+/** 24 photos can be 2 places or 10, so no fixed rule fits: try each number of groups and keep the one whose
+ *  photos sit closest to their own group compared with the next one over (the silhouette score). */
+function clearestSplit(rows: Float64Array[]): number[] {
+  const far = rows.map((a) => Float64Array.from(rows, (b) => Math.sqrt(dist2(a, b))));
+  let best: number[] = [], bestScore = -Infinity;
+  for (let k = 2; k <= Math.min(14, rows.length >> 1); k++) {
+    const { labels } = kmeans(rows, k), size = new Array<number>(k).fill(0);
+    for (const l of labels) size[l]++;
+    let score = 0;
+    labels.forEach((own, i) => {
+      if (size[own] < 2) return; // alone in its group: neither close nor far
+      const total = new Float64Array(k);
+      labels.forEach((l, j) => { total[l] += far[i][j]; });
+      const inside = total[own] / (size[own] - 1);
+      const next = Math.min(...[...total].flatMap((t, l) => (l !== own && size[l] ? [t / size[l]] : [])));
+      if (Number.isFinite(next)) score += (next - inside) / (Math.max(inside, next) || 1);
+    });
+    if (score > bestScore) { best = labels; bestScore = score; }
+  }
+  return best;
+}
+
 /** Group photos into places for the Look view. Fewer than 8 photos stay one group (-1). */
 export function regionClusters(rows: Float64Array[]): number[] {
   const n = rows.length;
   if (n < 8) return new Array(n).fill(-1);
+  if (n < SMALL_SET) return clearestSplit(rows);
   const k = Math.min(12, Math.max(2, Math.round(Math.sqrt(n / 2))));
   const { labels } = kmeans(rows, k, { restarts: 20 });
   // a fixed k tends to merge two real places into one oversized group: split any that is twice the usual size

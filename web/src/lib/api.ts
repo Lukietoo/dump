@@ -35,7 +35,7 @@ export type Layout = {
   photos: Photo[];
   people: { id: number; name: string; named?: boolean; cover_photo: string; cover_box: number[]; count: number; center: [number, number] | null }[];
   uploaders: { name: string; center: [number, number]; count: number }[];
-  regions: { id: number; name: string; count: number; center: [number, number]; center_tall?: [number, number] }[];
+  regions: { id: number; name: string | null; count: number; center: [number, number]; center_tall?: [number, number] }[];
   moments: { id: number; start: string; end: string; count: number; name: string | null; center: [number, number]; center_tall?: [number, number] }[];
   stats: Record<string, number>;
 };
