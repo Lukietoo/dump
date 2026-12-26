@@ -246,6 +246,11 @@ def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=
             else:
                 by_name[name] = r
                 names[r] = name
+        places = {r for r, name in names.items() if name in given}
+        for m in moments_out:  # a moment too mixed to name goes by the place most of it shows
+            r, count = Counter(region_ids[i] for i in range(len(records)) if moment_ids[i] == m["id"]).most_common(1)[0]
+            if not m["name"] and len(moments_out) > 1 and r in places and count >= m["count"] / 2:
+                m["name"] = names[r]
         look_ids, look_xy = region_ids, layout.similarity_layout(scene)
     else:
         look_ids, look_xy = np.zeros(len(records), int), np.zeros((len(records), 2))  # too few to split up

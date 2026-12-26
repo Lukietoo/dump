@@ -24,10 +24,11 @@ TAGS = [
 PEOPLE_TAGS = {"selfies", "group photo", "portraits", "friends laughing"}
 
 
-# A name has to pass two tests, because a wrong label is worse than none. On 48 made-up trips of real photos,
+# A name has to pass three tests, because a wrong label is worse than none. On 48 made-up trips of real photos,
 # 283 of 290 groups got a name that fits and 7 a wrong one. The kinds of places in those photos were known when
 # the list above was written, so a place that isn't on it will do worse.
-TOP_FIT = 2  # the tag is among the 2 that fit the group best in absolute terms...
+MIN_FIT = 0.20  # cosine similarity below which this CLIP model is guessing: right names there scored 0.21 and up...
+TOP_FIT = 2  # ...the tag is among the 2 that fit the group best...
 MIN_Z = 0.8  # ...and the group has clearly more of it than the rest of the dump
 SMALL_GROUP_Z = 2.4  # averages of few photos are noisy, so the bar rises as 2.4 / sqrt(count)
 
@@ -54,11 +55,12 @@ class Tagger:
         return (s - s.mean(0)) / (s.std(0) + 1e-6)
 
     def _scores(self, z: np.ndarray, raw: np.ndarray) -> np.ndarray:
-        """Mean z-score per tag for one group, or -inf where the tag fails either test."""
+        """Mean z-score per tag for one group, or -inf where the tag fails a test."""
         mz = np.where(self.nameable, z.mean(0), -np.inf)
         fit = np.where(self.nameable, raw.mean(0), -np.inf)
         ok = np.zeros(len(mz), bool)
         ok[np.argsort(-fit)[:TOP_FIT]] = True
+        ok &= fit >= MIN_FIT
         ok &= mz >= max(MIN_Z, SMALL_GROUP_Z / np.sqrt(len(z)))
         return np.where(ok, mz, -np.inf)
 
