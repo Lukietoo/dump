@@ -14,9 +14,9 @@ const MODELS = `${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/models`;
 const SORT_AT = [16, 48, 120, 280]; // photos read before each early sort, so nobody waits for the last one to see something
 const SAME_PERSON = 0.5; // how close a face must be to a named one to take its name
 // cut-offs for the small CLIP model; how they were picked: docs/notes.md
-const MIN_BEST = 0.33, WITHIN = 0.06;
+const MIN_BEST = 0.38, WITHIN = 0.06;
 
-type Read = { photo: PhotoIn; thumb: string; large: string; tile: [number, number, number] };
+type Read = { photo: PhotoIn; file: File; thumb: string; large: string; tile: [number, number, number] };
 
 const photos = new Map<string, Read>();
 let layout: Layout | null = null;
@@ -27,6 +27,7 @@ const unread: string[] = [];
 
 export const thumbOf = (id: string) => photos.get(id)?.thumb ?? "";
 export const largeOf = (id: string) => photos.get(id)?.large ?? "";
+export const fileOf = (id: string) => photos.get(id)?.file;
 
 // ---- the workers that look at photos ----------------------------------------------------
 
@@ -76,7 +77,7 @@ export async function addPhotos(files: File[], uploader = "you"): Promise<void> 
     for (let k = 0; k < most && queue.length && !failed; k++) {
       const f = queue.shift()!;
       const a = await ask(w, { kind: "look", file: f, uploader });
-      if (a.kind === "photo") await keep(a);
+      if (a.kind === "photo") await keep(f, a);
       else if (a.kind === "error" && a.models) { failed = a.message; break; }
       else unread.push(f.name);
       seen++;
@@ -99,11 +100,11 @@ export async function addPhotos(files: File[], uploader = "you"): Promise<void> 
   version++;
 }
 
-async function keep({ photo, thumb, large }: Extract<Answer, { kind: "photo" }>): Promise<void> {
+async function keep(file: File, { photo, thumb, large }: Extract<Answer, { kind: "photo" }>): Promise<void> {
   if (photos.has(photo.id)) return; // the same file twice
   const px = labPixels(await pixels(thumb, 16, 16));
   const tile = [0, 1, 2].map((j) => px.reduce((s, p) => s + p[j], 0) / px.length) as Read["tile"];
-  photos.set(photo.id, { photo, thumb: URL.createObjectURL(thumb), large: URL.createObjectURL(large), tile });
+  photos.set(photo.id, { photo, file, thumb: URL.createObjectURL(thumb), large: URL.createObjectURL(large), tile });
 }
 
 let tags: Promise<Tag[]> | null = null;
@@ -185,7 +186,7 @@ export const localApi = {
     };
   },
   search: async (_dump: string, q: string): Promise<{ id: string }[]> => {
-    const a = await ask(workers[0] ?? hire(), { kind: "text", text: q });
+    const a = await ask(workers[0] ?? hire(), { kind: "text", text: `a photo of ${q}` });
     if (a.kind !== "vector") throw new Error("search failed");
     const hits = [...photos].map(([id, p]) => ({ id, score: dot(p.photo.vec, a.vec) })).sort((x, y) => y.score - x.score);
     return hits.length && hits[0].score >= MIN_BEST ? hits.filter((h) => h.score >= hits[0].score - WITHIN) : [];

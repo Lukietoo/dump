@@ -151,6 +151,7 @@ export default function DumpView() {
     if (own === mine) return;
     version.current = -1;
     setMine(own);
+    setNote("");
     setLayout(null);
     setStatus({ photos: 0, sorted: 0, processing: false, version: 0, error: null });
     setMosaic(null);
@@ -229,6 +230,7 @@ export default function DumpView() {
 
   const days = layout?.moments.length ? [layout.moments[0].start, layout.moments[layout.moments.length - 1].end].map(fmtDay) : [];
   const unreadable = layout?.stats.unreadable ?? 0;
+  const progress = status.sorted < status.photos ? `reading ${status.sorted + 1} of ${status.photos}…` : "sorting…";
   const lines = [
     layout
       ? [
@@ -241,7 +243,7 @@ export default function DumpView() {
     !layout ? ""
       : link === "offline" ? "can't reach the worker, retrying…"
       : status.error ? "the last sort failed, add photos to retry"
-      : mine && status.processing ? (status.sorted < status.photos ? `reading ${status.sorted + 1} of ${status.photos}…` : "sorting…")
+      : mine && status.processing ? progress
       : status.processing ? "sorting new photos…"
       : unreadable ? `${count(unreadable, "file")} couldn't be read` : "",
   ].filter(Boolean);
@@ -288,6 +290,13 @@ export default function DumpView() {
           <line x1="7" y1="3" x2="7" y2="15" />
         </svg>
       </button>
+
+      {/* with the panel hidden, how far the visitor's own photos are */}
+      {layout && mine && status.processing && !panel && (
+        <p className={`absolute left-14 top-4 z-10 grid h-8 place-items-center rounded-full bg-ink/85 px-2 text-xs text-muted ${panel === null ? "md:hidden" : ""}`}>
+          {progress}
+        </p>
+      )}
 
       {panel && <button aria-label="Close panel" onClick={closeOnPhone} className="absolute inset-0 z-10 bg-paper/10 md:hidden" />}
 
