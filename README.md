@@ -2,7 +2,7 @@
 
 Everyone on a trip opens one link and adds their photos. Dump sorts them by place, person, time, color, or who took them. You can also search ("sunset over the ocean"), pick ten for a carousel, or rebuild one photo out of all the others.
 
-It runs on your own machine and isn't hosted anywhere yet.
+**[Try the demo](https://lukietoo.github.io/dump/)**: 170 AI-generated photos from a made-up trip, already sorted. It can't take uploads, because sorting needs the Python worker below, so for your own photos run it on your computer.
 
 ## Run it
 

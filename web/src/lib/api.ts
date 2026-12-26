@@ -1,4 +1,6 @@
-// Client for the FastAPI worker (worker/dump_worker/api.py).
+// Client for the FastAPI worker (worker/dump_worker/api.py). The hosted demo swaps in saved files, see demo.ts.
+import { DEMO, demoApi, FILES } from "./demo";
+
 export const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 export const VIEWS = ["similarity", "people", "time", "color", "uploader"] as const;
@@ -50,21 +52,22 @@ async function json<T>(res: Response): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export const largeUrl = (dump: string, id: string) => `${API}/dumps/${dump}/large/${id}.jpg`;
-export const thumbUrl = (dump: string, id: string) => `${API}/dumps/${dump}/thumbs/${id}.jpg`;
+const photos = (dump: string) => (DEMO ? FILES : `${API}/dumps/${dump}`);
+export const largeUrl = (dump: string, id: string) => `${photos(dump)}/large/${id}.jpg`;
+export const thumbUrl = (dump: string, id: string) => `${photos(dump)}/thumbs/${id}.jpg`;
 
 export const carouselUrl = (dump: string, ids: string[]) => `${API}/dumps/${dump}/carousel.zip?ids=${ids.join(",")}`;
 
 /** Local wall-clock ISO time, the same form the worker reads from EXIF. */
 const localIso = (ms: number) => new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
 
-export const api = {
+const live = {
   createDump: () => fetch(`${API}/dumps`, { method: "POST" }).then((r) => json<{ id: string }>(r)),
   status: (dump: string) =>
     fetch(`${API}/dumps/${dump}/status`).then((r) => json<Status>(r)),
   layout: (dump: string) => fetch(`${API}/dumps/${dump}/layout`).then((r) => json<Layout>(r)),
   search: (dump: string, q: string) =>
-    fetch(`${API}/dumps/${dump}/search?q=${encodeURIComponent(q)}`).then((r) => json<{ id: string; score: number }[]>(r)),
+    fetch(`${API}/dumps/${dump}/search?q=${encodeURIComponent(q)}`).then((r) => json<{ id: string }[]>(r)),
   mosaic: (dump: string, photo: string, cols = 40) =>
     fetch(`${API}/dumps/${dump}/mosaic/${photo}/plan?cols=${cols}`).then((r) => json<MosaicPlan>(r)),
   namePerson: (dump: string, person: number, name: string) =>
@@ -81,3 +84,5 @@ export const api = {
     return fetch(`${API}/dumps/${dump}/photos`, { method: "POST", body }).then((r) => json<{ saved: number; skipped: number }>(r));
   },
 };
+
+export const api: typeof live = DEMO ? { ...live, ...demoApi } : live;

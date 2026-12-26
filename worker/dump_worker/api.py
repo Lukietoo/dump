@@ -292,10 +292,12 @@ def carousel_zip(dump_id: str, ids: str):
     return Response(buf.getvalue(), media_type="application/zip", headers={"Content-Disposition": 'attachment; filename="dump-carousel.zip"'})
 
 
-def _mosaic(dump_id: str, photo: str, cols: int):
-    """(target thumbnail, tile ids, tiles, plan) for a mosaic of one photo out of all the others."""
-    from .mosaic import plan_mosaic
+def _cols(cols: int) -> int:
+    return max(8, min(cols, 96))
 
+
+def _mosaic_parts(dump_id: str, photo: str):
+    """(target thumbnail, tile ids, tiles) for a mosaic of one photo out of all the others."""
     ids = [p["id"] for p in _layout(dump_id)["photos"]]
     if photo not in ids:
         raise HTTPException(404, "no such photo")
@@ -303,24 +305,24 @@ def _mosaic(dump_id: str, photo: str, cols: int):
     others = [i for i in ids if i != photo] or [photo]
     target = load_rgb(cache / f"{photo}.jpg")
     tiles = [load_rgb(cache / f"{i}.jpg") for i in others]
-    return target, others, tiles, plan_mosaic(target, tiles, cols=max(8, min(cols, 96)))
+    return target, others, tiles
 
 
 @app.get("/dumps/{dump_id}/mosaic/{photo}/plan")
 def mosaic_plan(dump_id: str, photo: str, cols: int = 40):
     """Which photo goes in each mosaic cell, so the frontend can fly tiles into place."""
-    target, ids, _, plan = _mosaic(dump_id, photo, cols)
-    rows, ncols = plan.shape
-    cell_rgb = np.asarray(target.resize((ncols, rows))).reshape(-1, 3)
-    return {"target": photo, "rows": int(rows), "cols": int(ncols), "cells": [ids[i] for i in plan.ravel()],
-            "colors": ["#%02x%02x%02x" % tuple(int(v) for v in c) for c in cell_rgb]}
+    from .mosaic import mosaic_view
+
+    target, ids, tiles = _mosaic_parts(dump_id, photo)
+    return mosaic_view(photo, target, ids, tiles, _cols(cols))
 
 
 @app.post("/dumps/{dump_id}/mosaic/{photo}")
 def make_mosaic(dump_id: str, photo: str, cols: int = 48):
-    from .mosaic import render_mosaic
+    from .mosaic import plan_mosaic, render_mosaic
 
-    target, _, tiles, plan = _mosaic(dump_id, photo, cols)
+    target, _, tiles = _mosaic_parts(dump_id, photo)
+    plan = plan_mosaic(target, tiles, cols=_cols(cols))
     buf = io.BytesIO()
     render_mosaic(plan, tiles, target).save(buf, "JPEG", quality=90)
     return Response(buf.getvalue(), media_type="image/jpeg")

@@ -4,6 +4,7 @@
 import { animate, motion, useMotionValue } from "framer-motion";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { carouselUrl, largeUrl, thumbUrl, type Layout, type Photo, type View } from "@/lib/api";
+import { DEMO } from "@/lib/demo";
 import { formatTime, pickCarousel } from "@/lib/groups";
 
 type Props = { dump: string; layout: Layout; sort: View };
@@ -96,8 +97,13 @@ export default function Carousel({ dump, layout, sort }: Props) {
 
         {cur && (
           <p className="text-center font-mono text-[11px] uppercase tracking-wider text-muted">
-            {formatTime(cur.time)} · shot by {cur.uploader} ·{" "}
-            <a href={carouselUrl(dump, slides.map((p) => p.id))} className="whitespace-nowrap text-paper underline underline-offset-4 hover:opacity-70">save slides</a>
+            {formatTime(cur.time)} · shot by {cur.uploader}
+            {!DEMO && ( // the worker makes the files
+              <>
+                {" · "}
+                <a href={carouselUrl(dump, slides.map((p) => p.id))} className="whitespace-nowrap text-paper underline underline-offset-4 hover:opacity-70">save slides</a>
+              </>
+            )}
           </p>
         )}
 

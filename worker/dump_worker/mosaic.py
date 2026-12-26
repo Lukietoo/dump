@@ -57,3 +57,12 @@ def render_mosaic(plan: np.ndarray, tiles: list[Image.Image], target: Image.Imag
                 t = t * (1 - tint) + cell_rgb[r, c] * tint
             out[r * tile_px : (r + 1) * tile_px, c * tile_px : (c + 1) * tile_px] = t.astype(np.uint8)
     return Image.fromarray(out)
+
+
+def mosaic_view(photo: str, target: Image.Image, ids: list[str], tiles: list[Image.Image], cols: int) -> dict:
+    """The plan as the frontend reads it: which photo goes in each cell, and the color that cell should read as."""
+    plan = plan_mosaic(target, tiles, cols=cols)
+    rows, cols = plan.shape
+    colors = np.asarray(target.resize((cols, rows))).reshape(-1, 3)
+    return {"target": photo, "rows": int(rows), "cols": int(cols), "cells": [ids[i] for i in plan.ravel()],
+            "colors": ["#%02x%02x%02x" % tuple(int(v) for v in c) for c in colors]}

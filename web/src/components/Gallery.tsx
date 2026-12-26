@@ -5,10 +5,11 @@ import { LayoutGroup, motion } from "framer-motion";
 import { thumbUrl, type Layout, type Photo, type View } from "@/lib/api";
 import { groupPhotos } from "@/lib/groups";
 
-type Props = { dump: string; layout: Layout; sort: View; highlight: Set<string> | null; onOpen: (p: Photo) => void };
+type Props = { dump: string; layout: Layout; sort: View; only: Set<string> | null; onOpen: (p: Photo) => void };
 
-export default function Gallery({ dump, layout, sort, highlight, onOpen }: Props) {
-  const groups = groupPhotos(layout, sort);
+export default function Gallery({ dump, layout, sort, only, onOpen }: Props) {
+  // a search keeps only its matches: this page scrolls, so dimming the rest would leave them out of sight
+  const groups = groupPhotos(only ? { ...layout, photos: layout.photos.filter((p) => only.has(p.id)) } : layout, sort);
   return (
     <div className="no-scrollbar absolute inset-0 overflow-y-auto px-6 pb-24 pt-20 md:px-12">
       <LayoutGroup>
@@ -27,7 +28,6 @@ export default function Gallery({ dump, layout, sort, highlight, onOpen }: Props
                   transition={{ type: "spring", stiffness: 260, damping: 30 }}
                   onClick={() => onOpen(p)}
                   className="relative aspect-square overflow-hidden bg-line"
-                  style={{ opacity: highlight && !highlight.has(p.id) ? 0.15 : 1 }}
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element -- thumbnails come from the worker, not next/image */}
                   <img src={thumbUrl(dump, p.id)} alt="" loading="lazy" className="h-full w-full object-cover transition duration-500 hover:scale-105" />
