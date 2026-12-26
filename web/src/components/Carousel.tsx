@@ -6,6 +6,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { carouselUrl, largeUrl, thumbUrl, type Layout, type Photo, type View } from "@/lib/api";
 import { DEMO } from "@/lib/demo";
 import { formatTime, pickCarousel } from "@/lib/groups";
+import { saveSlides } from "@/lib/slides";
+
+const SAVE = "uppercase tracking-wider whitespace-nowrap text-paper underline underline-offset-4 hover:opacity-70";
 
 type Props = { dump: string; layout: Layout; sort: View };
 
@@ -56,6 +59,13 @@ export default function Carousel({ dump, layout, sort }: Props) {
     return () => window.removeEventListener("keydown", key);
   }, [slides.length]);
 
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true);
+    await saveSlides(dump, slides.map((p) => p.id)).catch(() => {}); // closing the share sheet counts as an error too
+    setSaving(false);
+  };
+
   const inSlides = new Set(slides.map((p) => p.id));
   const bench = layout.photos.filter((p) => p.is_best && !inSlides.has(p.id)).sort((a, b) => b.score - a.score).slice(0, 30);
   const cur = slides[i];
@@ -97,13 +107,10 @@ export default function Carousel({ dump, layout, sort }: Props) {
 
         {cur && (
           <p className="text-center font-mono text-[11px] uppercase tracking-wider text-muted">
-            {formatTime(cur.time)} · shot by {cur.uploader}
-            {!DEMO && ( // the worker makes the files
-              <>
-                {" · "}
-                <a href={carouselUrl(dump, slides.map((p) => p.id))} className="whitespace-nowrap text-paper underline underline-offset-4 hover:opacity-70">save slides</a>
-              </>
-            )}
+            {formatTime(cur.time)} · shot by {cur.uploader} ·{" "}
+            {DEMO // no worker to make the files, so the browser does
+              ? <button onClick={save} disabled={saving} className={SAVE}>{saving ? "saving…" : "save slides"}</button>
+              : <a href={carouselUrl(dump, slides.map((p) => p.id))} className={SAVE}>save slides</a>}
           </p>
         )}
 

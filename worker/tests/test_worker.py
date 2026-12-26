@@ -326,4 +326,21 @@ def test_look_groups_by_place_not_person():
     assert adjusted_rand_score(place, found) > 0.95
     # someone seen in one place only keeps that place: there's nothing to compare it with
     alone = _minus_subject(x[:12], [0] * 12, [0] * 12)
-    assert np.allclose(alone, (x[:12] - x[:12].mean(0)) / (x[:12].std(0) + 1e-6))
+    assert np.allclose(alone, x[:12] - x[:12].mean(0))
+
+
+def test_look_trusts_content_over_color():
+    """Real photos of one place come in many colors, so a color that disagrees must not split it."""
+    from sklearn.metrics import adjusted_rand_score
+
+    from dump_worker.layout import region_clusters
+    from dump_worker.pipeline import NOBODY, scene_features
+
+    rng = np.random.default_rng(0)
+    place = np.repeat([0, 1, 2, 3], 12)
+    emb = rng.normal(0, 1, (4, 64))[place] + rng.normal(0, 0.6, (48, 64))
+    emb /= np.linalg.norm(emb, axis=1, keepdims=True)
+    rgb = rng.permutation(np.repeat([[230, 120, 40], [40, 90, 200], [60, 160, 60], [240, 240, 240]], 12, axis=0))
+    records = [{"colors": [{"rgb": c.tolist(), "share": 1.0}]} for c in rgb]
+    found = region_clusters(scene_features(emb, records, [NOBODY] * 48, place.tolist()), k=4)
+    assert adjusted_rand_score(place, found) > 0.95

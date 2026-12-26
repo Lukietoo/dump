@@ -54,7 +54,7 @@ def to_bgr(img: Image.Image) -> np.ndarray:
 def save_thumbnail(img: Image.Image, out: str | Path, side: int = 256) -> None:
     """Center-cropped square thumbnail, the tile size the map and mosaic use."""
     thumb = ImageOps.fit(img, (side, side), Image.LANCZOS)
-    thumb.save(out, quality=88)
+    thumb.save(out, quality=75)  # there are hundreds on screen at once, so weight matters more than fine detail
 
 
 def save_large(img: Image.Image, out: str | Path, side: int = 1280) -> None:

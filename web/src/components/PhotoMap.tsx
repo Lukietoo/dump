@@ -9,6 +9,7 @@ import { largeUrl, thumbUrl, type Layout, type MosaicPlan, type Photo, type View
 const ATLAS = 4096;
 const SLOT = 128; // px per thumbnail in the atlas -> 32 x 32 = 1024 photos
 const GRID = ATLAS / SLOT;
+const PAPER = "#ece9e3"; // an empty slot
 const DURATION = 1.6; // seconds per transition
 const PILE_HOLD = 0.5; // seconds the opening pile sits still before it sorts itself
 const PILE_WAIT = 4000; // ms to wait for slow thumbnails before sorting anyway
@@ -201,7 +202,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.OrthographicCamera;
     atlas: THREE.CanvasTexture; ctx: CanvasRenderingContext2D; slots: Map<string, number>;
     photos: Mesh | null; tiles: Mesh | null; order: string[]; current: Map<string, [number, number]>;
-    clock: THREE.Clock; tStart: number; piled: boolean; loading: number; folding: boolean; plan: MosaicPlan | null; aspect: number; zoom: number; pan: [number, number]; home: () => void;
+    clock: THREE.Clock; tStart: number; piled: boolean; waiting: boolean; loading: number; folding: boolean; plan: MosaicPlan | null; aspect: number; zoom: number; pan: [number, number]; home: () => void;
   } | null>(null);
 
   // --- one-time setup ---------------------------------------------------------------------
@@ -213,7 +214,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = ATLAS;
     const ctx = canvas.getContext("2d")!;
-    ctx.fillStyle = "#ece9e3";
+    ctx.fillStyle = PAPER;
     ctx.fillRect(0, 0, ATLAS, ATLAS);
     const atlas = new THREE.CanvasTexture(canvas);
     // The shader writes texels straight to the screen, so keep them as the sRGB bytes they are:
@@ -225,7 +226,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     const st = {
       renderer, scene, camera, atlas, ctx, slots: new Map<string, number>(), photos: null as Mesh | null, tiles: null as Mesh | null,
       order: [] as string[], current: new Map<string, [number, number]>(), clock: new THREE.Clock(),
-      tStart: Infinity, piled: true, loading: 0, folding: false, plan: null as MosaicPlan | null, aspect: 1, zoom: 1, pan: [0, 0] as [number, number],
+      tStart: Infinity, piled: true, waiting: false, loading: 0, folding: false, plan: null as MosaicPlan | null, aspect: 1, zoom: 1, pan: [0, 0] as [number, number],
       home: () => { st.zoom = 1; st.pan = [0, 0]; applyCamera(); },
     };
     s.current = st;
@@ -373,24 +374,28 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     const photos = layout.photos;
     const n = photos.length;
 
+    st.waiting = !!layout.waiting;
     // the first photos lie in a pile until their thumbnails are in, then sort themselves
     const sortPile = () => {
-      if (!st.piled || st.tStart !== Infinity) return;
+      if (st.waiting || !st.piled || st.tStart !== Infinity) return;
       st.tStart = st.clock.getElapsedTime() + PILE_HOLD;
       opened.add(dump);
     };
     // load any thumbnails we haven't drawn into the atlas yet
     photos.forEach((p) => {
       if (st.slots.has(p.id) || st.slots.size >= GRID * GRID) return;
-      const slot = st.slots.size;
+      const slot = st.slots.size, x = (slot % GRID) * SLOT, y = Math.floor(slot / GRID) * SLOT;
       st.slots.set(p.id, slot);
+      st.ctx.fillStyle = p.colors[0]?.hex ?? PAPER; // until it's here, a card in the photo's main color
+      st.ctx.fillRect(x, y, SLOT, SLOT);
+      st.atlas.needsUpdate = true;
       const img = new Image();
       img.crossOrigin = "anonymous";
       st.loading++;
       const settled = () => { if (--st.loading === 0) sortPile(); };
       img.onerror = settled;
       img.onload = () => {
-        st.ctx.drawImage(img, (slot % GRID) * SLOT, Math.floor(slot / GRID) * SLOT, SLOT, SLOT);
+        st.ctx.drawImage(img, x, y, SLOT, SLOT);
         st.atlas.needsUpdate = true;
         settled();
       };
@@ -441,8 +446,8 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
     photos.forEach((p, i) => {
       const to = world[i];
       const spot = pileSpot(i, n, aspect);
-      const from = pile ? spot : back ? to : nowPos.get(p.id) ?? [0, 0]; // photos added later burst out of the middle
-      g.getAttribute("aTilt").setX(i, pile ? spot[2] : nowTilt.get(p.id) ?? 0);
+      const from = pile ? nowPos.get(p.id) ?? spot : back ? to : nowPos.get(p.id) ?? [0, 0]; // photos added later burst out of the middle
+      g.getAttribute("aTilt").setX(i, nowTilt.get(p.id) ?? (pile ? spot[2] : 0));
       moved ||= (!back && !nowPos.has(p.id)) || Math.hypot(to[0] - from[0], to[1] - from[1]) > 1e-3;
       g.getAttribute("aFrom").setXY(i, from[0], from[1]);
       g.getAttribute("aTo").setXY(i, to[0], to[1]);
