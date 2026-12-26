@@ -16,7 +16,7 @@ export default function Gallery({ dump, layout, sort, only, onOpen }: Props) {
         {groups.map((g) => (
           <section key={g.key} className="mb-12">
             <motion.header layout="position" className="mb-3 flex items-baseline gap-3 border-b border-line pb-2">
-              <h2 className="font-serif text-3xl capitalize">{g.title}</h2>
+              {g.title && <h2 className="font-serif text-3xl capitalize">{g.title}</h2>}
               <span className="font-mono text-[11px] uppercase tracking-wider text-muted">{g.note}</span>
             </motion.header>
             <div className="grid grid-cols-[repeat(auto-fill,minmax(132px,1fr))] gap-1.5">

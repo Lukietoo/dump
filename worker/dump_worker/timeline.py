@@ -29,6 +29,8 @@ def time_layout(times: list[datetime], moment_ids: list[int], cell: float = 0.05
     if n == 0:
         return pos, 1.0
     biggest = max(moment_ids.count(m) for m in set(moment_ids))
+    if len(set(moment_ids)) == 1:
+        biggest = int(np.ceil(np.sqrt(2 * n)))  # one moment: a block, not a thin strip
     cols = int(np.clip(biggest, 6, 30))  # one row per moment when it fits
     y = 0.0
     for m in sorted(set(moment_ids)):

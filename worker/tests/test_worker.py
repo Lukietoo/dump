@@ -344,3 +344,35 @@ def test_look_trusts_content_over_color():
     records = [{"colors": [{"rgb": c.tolist(), "share": 1.0}]} for c in rgb]
     found = region_clusters(scene_features(emb, records, [NOBODY] * 48, place.tolist()), k=4)
     assert adjusted_rand_score(place, found) > 0.95
+
+
+@pytest.mark.parametrize("places,each", [(8, 3), (2, 12), (5, 5)])
+def test_a_small_set_finds_its_own_number_of_places(places, each):
+    rng = np.random.default_rng(0)
+    place = np.repeat(np.arange(places), each)
+    found = layout.region_clusters(rng.normal(0, 1, (places, 32))[place] + rng.normal(0, 0.3, (len(place), 32)))
+    assert len({(a, b) for a, b in zip(place, found)}) == len(set(found)) == places
+
+
+def test_photos_without_dates_are_still_grouped_by_place():
+    from sklearn.metrics import adjusted_rand_score
+
+    from dump_worker.pipeline import _minus_subject
+
+    rng = np.random.default_rng(0)
+    who, place = np.repeat([0, 1, 2], 20), np.tile(np.repeat([0, 1, 2, 3], 5), 3)
+    x = rng.normal(0, 4, (3, 10))[who] + rng.normal(0, 2, (4, 10))[place] + rng.normal(0, 0.3, (60, 10))
+    found = layout.region_clusters(_minus_subject(x, who.tolist(), [0] * 60))  # no dates: all one moment
+    assert adjusted_rand_score(place, found) > 0.95
+
+
+def test_groups_without_a_name_are_not_joined(tmp_path):
+    photos = []
+    for k, c in enumerate([(230, 40, 40), (40, 200, 60), (50, 60, 220)]):
+        for i in range(4):
+            solid(tuple(v + i for v in c)).save(tmp_path / f"{k}{i}.png")
+            photos.append(PhotoIn(tmp_path / f"{k}{i}.png"))
+    out = process(photos, tmp_path / "out", FakeEmbedder(), log=lambda *_: None)
+    assert [r["count"] for r in out["regions"]] == [4, 4, 4]
+    assert [r["name"] for r in out["regions"]] == [None] * 3
+    assert all(len({p["file"][0] for p in out["photos"] if p["region"] == r["id"]}) == 1 for r in out["regions"])

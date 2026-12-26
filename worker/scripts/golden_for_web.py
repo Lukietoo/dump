@@ -53,6 +53,7 @@ def main(out: Path) -> None:
         "times": [t.isoformat() for t in times],
         "moments": ids,
         "time": {"pos": r(wide[0]), "cell": wide[1]},
+        "time_one": {"pos": r(timeline.time_layout(times, [0] * len(times))[0])},  # one moment, or photos without dates
         "time_tall": {"pos": r(tall[0]), "cell": tall[1]},
         "rgb": rgb.tolist(),
         "lab": r(cv2.cvtColor(rgb.astype(np.uint8).reshape(1, -1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3)),

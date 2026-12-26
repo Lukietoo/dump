@@ -17,7 +17,7 @@ export function dot(a: ArrayLike<number>, b: ArrayLike<number>): number {
   return s;
 }
 
-function dist2(a: ArrayLike<number>, b: ArrayLike<number>): number {
+export function dist2(a: ArrayLike<number>, b: ArrayLike<number>): number {
   let s = 0;
   for (let i = 0; i < a.length; i++) {
     const d = a[i] - b[i];

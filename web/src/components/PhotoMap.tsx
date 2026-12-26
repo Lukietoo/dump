@@ -491,7 +491,7 @@ export default function PhotoMap({ dump, layout, view, highlight, mosaic, onPick
         : view === "uploader"
           ? layout.uploaders.map((u) => ({ text: u.name, c: above((q) => q.uploader === u.name) }))
           : view === "similarity"
-            ? layout.regions.map((r) => ({ text: r.name, c: (tall && r.center_tall) || r.center }))
+            ? layout.regions.map((r) => ({ text: r.name ?? "", c: (tall && r.center_tall) || r.center }))
             : view === "time"
               ? layout.moments.map((m) => ({ text: m.name ? `${m.name}, ${when(m.start)}` : when(m.start), c: (tall && m.center_tall) || m.center }))
               : [];
