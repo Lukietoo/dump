@@ -96,10 +96,15 @@ const two = (n: number) => String(n).padStart(2, "0");
 /** A time with no zone, as a camera writes it. */
 const local = (d: Date) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
 
-async function takenAt(file: File): Promise<string> {
+const isHeic = (bytes: ArrayBuffer) => /^ftyp(hei|hev|mif1|msf1)/.test(latin1(bytes.slice(4, 12)));
+const latin1 = (bytes: ArrayBuffer) => new TextDecoder("latin1").decode(bytes);
+
+async function takenAt(file: File, bytes: ArrayBuffer): Promise<string> {
   try {
-    const tags = await exifr.parse(file, { reviveValues: false }); // its "pick" option breaks in the lite build
-    for (const stamp of [tags?.DateTimeOriginal, tags?.ModifyDate]) {
+    const tags = await exifr.parse(bytes, { reviveValues: false }); // its "pick" option breaks in the lite build
+    // it can't follow every HEIC, but the date is in there as plain text
+    const plain = isHeic(bytes) && !tags?.DateTimeOriginal ? /\d{4}:\d\d:\d\d \d\d:\d\d:\d\d/.exec(latin1(bytes))?.[0] : undefined;
+    for (const stamp of [tags?.DateTimeOriginal, tags?.ModifyDate, plain]) {
       const time = String(stamp).replace(/^(\d{4}):(\d\d):(\d\d) (\d\d:\d\d:\d\d).*$/, "$1-$2-$3T$4");
       if (time.length === 19 && !Number.isNaN(Date.parse(time))) return time;
     }
@@ -107,11 +112,30 @@ async function takenAt(file: File): Promise<string> {
   return local(new Date(file.lastModified));
 }
 
+/** The decoded photo, upright. iPhone HEIC photos open only in Safari, so elsewhere a decoder is fetched the first time one shows up. */
+async function open(bytes: ArrayBuffer, type: string): Promise<ImageBitmap> {
+  try {
+    return await createImageBitmap(new Blob([bytes], { type }), { imageOrientation: "from-image" });
+  } catch (err) {
+    if (!isHeic(bytes)) throw err;
+    const { default: libheif } = await import("libheif-js/libheif-wasm/libheif-bundle.mjs");
+    const [img] = new (await libheif()).HeifDecoder().decode(bytes);
+    if (!img) throw err;
+    const w = img.get_width(), h = img.get_height(), data = new ImageData(w, h);
+    try {
+      await new Promise<void>((done, fail) => img.display(data, (ok) => (ok ? done() : fail(err))));
+    } finally {
+      img.free();
+    }
+    return createImageBitmap(data);
+  }
+}
+
 async function look(file: File, uploader: string): Promise<Omit<Extract<Answer, { kind: "photo" }>, "job">> {
   const bytes = await file.arrayBuffer();
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-1", bytes));
   const id = [...hash.slice(0, 6)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  const img = await createImageBitmap(new Blob([bytes], { type: file.type }), { imageOrientation: "from-image" });
+  const img = await open(bytes, file.type);
   const k = Math.min(1, LARGE / Math.max(img.width, img.height)), w = Math.max(1, Math.round(img.width * k)), h = Math.max(1, Math.round(img.height * k));
   const large = canvas(w, h);
   large.fillStyle = "#fff"; // see-through PNGs lie on white
@@ -125,7 +149,7 @@ async function look(file: File, uploader: string): Promise<Omit<Extract<Answer, 
   const seen = planes(cover(large.canvas, w, h, CLIP, CLIP).getImageData(0, 0, CLIP, CLIP).data, [0, 1, 2], CLIP_MEAN.map((v) => v * 255), CLIP_STD.map((v) => v * 255));
   const vec = Float32Array.from((await (await clip()).run({ pixels: new ort.Tensor("float32", seen, [1, 3, CLIP, CLIP]) })).vec.data as Float32Array);
   const photo = {
-    id, file: file.name, uploader, time: await takenAt(file), width: w, height: h, colors, signature: signatureColor(colors),
+    id, file: file.name, uploader, time: await takenAt(file, bytes), width: w, height: h, colors, signature: signatureColor(colors),
     sharpness: sharpness(large.getImageData(0, 0, w, h).data, w, h), faces: await faces(large.canvas), vec,
   };
   const [thumbFile, largeFile] = await Promise.all([

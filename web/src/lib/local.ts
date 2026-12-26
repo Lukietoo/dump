@@ -202,6 +202,3 @@ export const localApi = {
     return { name };
   },
 };
-
-/** File names that couldn't be opened, so the page can say why. */
-export const unreadFiles = () => unread;

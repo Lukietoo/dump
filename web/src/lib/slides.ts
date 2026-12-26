@@ -6,8 +6,9 @@ import { fileOf, MINE } from "./local";
 const W = 1080, H = 1350; // px, what Instagram asks for
 
 async function slide(dump: string, id: string): Promise<Blob> {
+  const copy = async () => createImageBitmap(await (await fetch(largeUrl(dump, id))).blob());
   const own = dump === MINE ? fileOf(id) : undefined; // the visitor's original is sharper than the copy on screen
-  const img = await createImageBitmap(own ?? await (await fetch(largeUrl(dump, id))).blob());
+  const img = own ? await createImageBitmap(own).catch(copy) : await copy(); // not every browser opens every original (HEIC)
   const canvas = document.createElement("canvas"), k = Math.max(W / img.width, H / img.height);
   canvas.width = W;
   canvas.height = H;

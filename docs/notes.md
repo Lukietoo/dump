@@ -30,16 +30,46 @@ The old version scored color as high as content. That was tuned on AI photos, wh
 
 ```
 worker/     Python: pipeline + FastAPI (dump_worker/)
-web/        Next.js + three.js map (one instanced mesh, GPU-tweened)
+web/        Next.js + three.js map (one instanced mesh, GPU-tweened), and the sorting rewritten for the browser (src/sorter/)
 notebooks/  Colab notebook that generates the AI demo dump
 demo/       films the 30-second demo loop, frame by frame
 ```
 
 ## The hosted demo
 
-GitHub Pages only serves files, so the demo is a dump sorted ahead of time. `python -m dump_worker export` saves the layout, the photos, one mosaic and about 50 searches, and `npm run build:demo` builds the same site to read those files instead of asking the worker. Uploading and saving slides are left out, and names you give people last until you leave the page.
+GitHub Pages only serves files, so the dump you see first is sorted ahead of time. `python -m dump_worker export` saves the layout, the photos, one mosaic and about 50 searches, and `npm run build:demo` builds the same site to read those files instead of asking the worker. Names you give people last until you leave the page.
 
-`demo/publish_pages.sh` builds it and pushes it to the `gh-pages` branch, which is also where its photos are kept.
+`demo/publish_pages.sh` builds it and pushes it to the `gh-pages` branch, which is also where its photos and models are kept.
+
+## Sorting in the browser
+
+"Sort your own photos" on the demo does the whole job on the visitor's device. `web/src/sorter/` is the worker's sorting rewritten in TypeScript. A few Web Workers read the photos (two on a phone, up to four elsewhere), another sorts them, and the map re-sorts at 16, 48, 120 and 280 photos so there's something to see early. It takes up to 500 photos.
+
+The first visit downloads about 23 MB, plus 16 MB more at the first search:
+
+| What | Model | Size |
+|---|---|---|
+| Content | TinyCLIP ViT-8M/16 (MIT), 8-bit | 9.3 MB |
+| Search words | its text half | 15.3 MB |
+| Finding faces | YuNet (MIT), the same as the worker | 0.2 MB |
+| Telling faces apart | SFace (Apache 2.0), 8-bit | 9.9 MB |
+| Running them | ONNX Runtime Web (MIT) | 3.8 MB |
+
+`worker/scripts/export_web_models.py` makes the models. HEIC photos open directly in Safari. In other browsers a decoder (libheif, LGPL 3) is fetched the first time one shows up.
+
+How it compares with the worker, on the 170 demo photos unless noted:
+
+| | Worker | Browser |
+|---|---|---|
+| People | 5 | the same 5, every photo placed the same |
+| Time | 9 moments | the same 9 |
+| Look, against the true places | 0.92 | 0.82 |
+| Look on 3 trips of real photos (SUN397, 89 to 97 photos each) | | 0.81 to 0.84 |
+| Search on 442 real photos, right in the top 10 | 96% | 94% |
+
+500 real photos took 72 seconds in Chrome on a 4-core cloud machine with no GPU. It hasn't been timed on a phone.
+
+A search shows photos within 0.06 of the best match, and nothing if the best is under 0.38. On made-up trips of real photos, that said "nothing like that" for 81% of the places that weren't there, and never for one that was. `web/tests/` checks the TypeScript against answers saved from the Python version (`worker/scripts/golden_for_web.py`).
 
 ## Demo data
 

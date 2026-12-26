@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, VIEWS, type Layout, type MosaicPlan, type Photo, type Status, type View } from "@/lib/api";
 import { CODE_URL, DEMO } from "@/lib/demo";
 import { groupPhotos, mosaicTarget } from "@/lib/groups";
-import { addPhotos, MAX_PHOTOS, MINE, unreadFiles } from "@/lib/local";
+import { addPhotos, MAX_PHOTOS, MINE } from "@/lib/local";
 import Carousel from "./Carousel";
 import Gallery from "./Gallery";
 import Lightbox from "./Lightbox";
@@ -19,6 +19,8 @@ const AUTOPLAY_MS = 5000;
 const UPLOAD_BATCH = 12; // photos per request, so a big camera roll shows progress and sorts as it arrives
 const MOSAIC_MIN = 10;
 const EMPTY = "Nothing here yet.";
+// Safari turns every picked photo into the first type listed unless its own type is listed too, so the common ones go first
+const ACCEPT = "image/jpeg,image/png,image/webp,image/*,.heic,.heif";
 
 export default function DumpView() {
   const { id: linked = "demo" } = useParams<{ id?: string }>(); // the hosted demo lives at the front page
@@ -26,7 +28,7 @@ export default function DumpView() {
   const id = mine ? MINE : linked;
   const [layout, setLayout] = useState<Layout | null>(null);
   const [status, setStatus] = useState<Status>({ photos: 0, sorted: 0, processing: false, version: 0, error: null });
-  const [link, setLink] = useState<"ok" | "missing" | "offline">("ok");
+  const [link, setLink] = useState<"loading" | "ok" | "missing" | "offline">("loading");
   const [display, setDisplay] = useState<Display>("map");
   const [sort, setSort] = useState<View>("similarity");
   const [panel, setPanel] = useState<boolean | null>(null); // null: open on wide screens, closed on phones
@@ -172,8 +174,6 @@ export default function DumpView() {
       openDump(true);
       closeOnPhone();
       await addPhotos(files);
-      const heic = unreadFiles().some((f) => /\.hei[cf]$/i.test(f));
-      if (heic) setNote("This browser can't open HEIC photos. Safari can.");
       return;
     }
     const who = nameInput.current?.value.trim() || "you";
@@ -228,7 +228,7 @@ export default function DumpView() {
     });
   }, [layout, sort, shown]);
 
-  const days = layout?.moments.length ? [layout.moments[0].start, layout.moments[layout.moments.length - 1].end].map(fmtDay) : [];
+  const days = layout?.moments.length ? [layout.moments[0].start, layout.moments[layout.moments.length - 1].end].map((d, _, all) => fmtDay(d, all[0].slice(0, 4) !== all[1].slice(0, 4))) : [];
   const unreadable = layout?.stats.unreadable ?? 0;
   const progress = status.sorted < status.photos ? `reading ${status.sorted + 1} of ${status.photos}…` : "sorting…";
   const lines = [
@@ -236,21 +236,24 @@ export default function DumpView() {
       ? [
           count(layout.photos.length, "photo"),
           ready && count(layout.stats.people, "person", "people"),
-          ready && !mine && `${layout.uploaders.length} ${DEMO ? "friends" : "of you"}`,
+          ready && !alone && `${layout.uploaders.length} ${DEMO ? "friends" : "of you"}`,
         ].filter(Boolean).join(", ")
-      : count(status.photos, "photo"),
+      : link === "loading" ? "" : count(status.photos, "photo"),
     [...new Set(days)].join(" to "),
     !layout ? ""
-      : link === "offline" ? "can't reach the worker, retrying…"
+      : link === "offline" ? `${DEMO ? "the photos didn't load" : "can't reach the worker"}, retrying…`
       : status.error ? "the last sort failed, add photos to retry"
       : mine && status.processing ? progress
       : status.processing ? "sorting new photos…"
       : unreadable ? `${count(unreadable, "file")} couldn't be read` : "",
   ].filter(Boolean);
   const [title, text] =
-    mine ? (status.error ? ["That didn't work.", "Check your connection, then add your photos again."] : ["Getting ready…", "About 25 MB to download the first time."])
+    mine ? (unreadable && !status.processing ? ["Couldn't open those.", "Try JPEG, PNG or HEIC photos."]
+      : status.error ? ["That didn't work.", "Check your connection, then add your photos again."] : ["Getting ready…", "About 25 MB to download the first time."])
+    : link === "loading" ? ["", ""] // for the second before anything is known, say nothing
     : link === "missing" ? ["No dump here.", "Check the link, or start a new one."]
-    : link === "offline" ? ["Can't reach the worker.", "Trying again every few seconds."]
+    : link === "offline" ? [DEMO ? "The photos didn't load." : "Can't reach the worker.", "Trying again every few seconds."]
+    : DEMO ? ["", ""]
     : status.error ? ["Sorting failed.", "Add photos again to retry."]
     : status.photos || sending ? ["Sorting…", "The first photos show up in a few seconds."]
     : [EMPTY, "Add photos from the panel. Anyone with the link can add theirs."];
@@ -274,7 +277,7 @@ export default function DumpView() {
         {layout && stage === "mosaic" && layout.photos.length < MOSAIC_MIN && (
           <Message title="Not enough photos yet." text={`A mosaic needs at least ${MOSAIC_MIN}.`} />
         )}
-        {!layout && <Message title={title} text={text} />}
+        {!layout?.photos.length && title && <Message title={title} text={text} />}
         {!layout && title === EMPTY && (
           <button onClick={() => setPanel(true)} className="absolute inset-x-0 top-[62%] mx-auto w-40 bg-paper py-2.5 text-sm text-ink md:hidden">
             Add photos
@@ -354,7 +357,7 @@ export default function DumpView() {
             </button>
           )}
           {note && <p role="status" className="text-xs text-muted">{note}</p>}
-          <input ref={fileInput} type="file" accept="image/*,.heic,.heif" multiple hidden onChange={(e) => upload(e.target.files)} />
+          <input ref={fileInput} type="file" accept={ACCEPT} multiple hidden onChange={(e) => upload(e.target.files)} />
           {DEMO ? (
             <>
               <p className="text-xs leading-relaxed text-muted">
@@ -391,8 +394,8 @@ export default function DumpView() {
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-function fmtDay(iso: string) {
-  return new Date(iso).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric" });
+function fmtDay(iso: string, withYear: boolean) {
+  return new Date(iso).toLocaleString("en-US", { weekday: withYear ? undefined : "short", month: "short", day: "numeric", year: withYear ? "numeric" : undefined });
 }
 
 function Message({ title, text }: { title: string; text: string }) {

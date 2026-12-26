@@ -10,6 +10,8 @@ const nextConfig: NextConfig = {
   partialPrefetching: !demo,
   ...(demo && { output: "export", basePath, trailingSlash: true, env: { NEXT_PUBLIC_BASE_PATH: basePath } }),
   turbopack: {
+    // the build of the runtime that doesn't pack a second copy of its 15 MB file; public/models has it zipped
+    resolveAlias: { "onnxruntime-web/wasm": "./node_modules/onnxruntime-web/dist/ort.wasm.min.mjs" },
     rules: {
       "*.css": {
         loaders: ["@tailwindcss/turbopack"],
