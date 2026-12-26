@@ -33,6 +33,6 @@ Tests: `cd worker && pytest -q`.
 ## What doesn't work well
 
 - Faces it can't place go into a "not sure who" pile instead of a guess.
-- It has only been measured on AI-generated demo photos, not a real trip.
+- It has been measured on AI-generated friends and on real photos of places, but not on a real trip with real friends.
 
 The people in the demo are AI-generated. How the sorting and the demo photos work: [docs/notes.md](docs/notes.md).

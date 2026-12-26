@@ -4,7 +4,7 @@ How the sorting works. Start with the [README](../README.md).
 
 Every photo lands on one live map, and the map re-sorts the same photos by:
 
-- **Look**: CLIP scores every photo against ~60 scene tags, k-means groups them, and each group is an island named for what it has most of ("beach", "string lights"). Each photo is compared with the usual photo of the same person, so a group is a place, not a face. UMAP decides which islands sit near each other. A group with no clear match gets a plainer name instead of a guess.
+- **Look**: k-means on the CLIP vectors, plus a little color, and each group is an island named for what it has most of out of ~120 kinds of places ("beach", "string lights"). Each photo is compared with the usual photo of the same person, so a group is a place, not a face. UMAP decides which islands sit near each other. A group with no clear match gets a plainer name instead of a guess.
 - **People**: face detection (YuNet) + face embeddings (SFace), clustered into one island per person. Click a name to change it: it follows the face through later uploads. Faces that match nobody go to "not sure who".
 - **Time**: EXIF capture time, split into moments wherever there's a gap of 45+ minutes.
 - **Color**: dominant colors via k-means in LAB, sorted into one gradient.
@@ -13,6 +13,18 @@ Every photo lands on one live map, and the map re-sorts the same photos by:
 The same photos also show as a **gallery**, a **carousel** (the best 10 shots, no near-duplicates, swap any slide, save as 1080 x 1350 JPEGs) and a **mosaic** (one photo rebuilt out of all the others).
 
 Text search ("sunset over the ocean") runs CLIP text embeddings against the dump, and says so when nothing matches. iPhone HEIC photos work, and a file that can't be read is skipped instead of holding up everyone else.
+
+## How well Look works
+
+Score: adjusted Rand index against the true places, where 1 is a perfect match and 0 is chance.
+
+| Photos | Before Dec 26 | Now |
+|---|---|---|
+| Real photos, 48 made-up trips of 8 places each (SUN397) | 0.32 | 0.82 |
+| AI demo dump, 170 photos | 0.64 | 0.89 |
+| Older AI demo dump, 192 photos | 0.70 | 0.84 |
+
+The old version scored color as high as content. That was tuned on AI photos, where every scene has its own palette, and it fell apart on real ones. The real photos have no recurring people in them, so photos of actual friends on an actual trip are still untested. Repeat the first row with `worker/scripts/measure_look.py`.
 
 ## Layout
 

@@ -80,27 +80,32 @@ MIN_MOMENTS = 3  # ...and the moments they span: seen in one place only, their u
 
 
 def _minus_subject(x: np.ndarray, subject: list, moment_ids: list[int]) -> np.ndarray:
-    """Standardize x, each photo measured against the usual photo of the same subject (a person, or no
-    one), so what's left is what is special about this shot: where it was taken."""
+    """Each photo measured against the usual photo of the same subject (a person, or no one), so what's
+    left is what is special about this shot: where it was taken."""
     x = x - x.mean(0)
     who, when = np.array(subject), np.array(moment_ids)
     for s in set(subject):
         m = who == s
         if m.sum() >= MIN_SUBJECT and len(set(when[m])) >= MIN_MOMENTS:
             x[m] -= x[m].mean(0)
-    return x / (x.std(0) + 1e-6)
+    return x
 
 
-def scene_features(emb: np.ndarray, records: list[dict], tagger, subject: list, moment_ids: list[int]) -> np.ndarray:
+COLOR_SHARE = 0.15  # how much the light counts in Look, next to 1 for what the photo shows
+
+
+def scene_features(emb: np.ndarray, records: list[dict], subject: list, moment_ids: list[int]) -> np.ndarray:
     """What a photo shows (setting + light), not who is in it.
 
-    Tag z-scores carry the setting; mean LAB color carries the light (golden hour vs neon vs fog).
-    Color gets about half the total variance. Agreement of the regions with the true scenes (adjusted
-    Rand, 8 scenes) on two demo sets is about 0.7, against 0.09 on raw CLIP vectors.
+    The CLIP vector minus the usual vector of whoever is in the photo carries the setting; mean LAB color
+    carries the light (golden hour vs neon vs fog). Color helps a little and hurts a lot when it counts
+    for more: two real beaches differ in color more than a beach and a lake do. How this was measured:
+    docs/notes.md.
     """
-    if tagger is None or len(emb) < 3:
+    if len(emb) < 3:
         return emb
-    z = _minus_subject(tagger.affinity(emb), subject, moment_ids)
+    z = _minus_subject(emb, subject, moment_ids)
+    z /= np.linalg.norm(z, axis=1, keepdims=True) + 1e-9
     lab = []
     for r in records:
         rgb = np.array([c["rgb"] for c in r["colors"]], np.uint8).reshape(1, -1, 3)
@@ -108,7 +113,8 @@ def scene_features(emb: np.ndarray, records: list[dict], tagger, subject: list, 
         px = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(np.float64)
         lab.append((px * w[:, None]).sum(0) / w.sum())
     lz = _minus_subject(np.array(lab), subject, moment_ids)
-    return np.hstack([z, lz * np.sqrt(z.shape[1] / 3)])
+    lz /= lz.std(0) + 1e-6
+    return np.hstack([z, lz * np.sqrt(COLOR_SHARE / 3)])
 
 
 def tagger_for(embedder):
@@ -225,7 +231,7 @@ def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=
         })
 
     # ---- Look: scene features -> named regions -> separated islands ----------------------------
-    scene = scene_features(emb, records, tagger, islands, moment_ids)
+    scene = scene_features(emb, records, islands, moment_ids)
     region_ids = layout.region_clusters(scene)
     names: dict[int, str] = {}
     if (region_ids >= 0).any():

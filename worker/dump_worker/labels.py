@@ -11,17 +11,23 @@ TAGS = [
     "graduation", "wedding", "museum", "shopping", "street food", "selfies", "group photo", "portraits", "friends laughing",
     "pets", "dog", "cat", "flowers", "garden", "park", "sports game", "gym", "games night", "movie night", "rainy day",
     "neon lights", "string lights", "fireworks", "ferris wheel", "amusement park", "rooftop", "picnic", "farmers market",
+    "mountains in the snow", "waterfall", "river", "canyon", "cliffs", "countryside", "farm", "vineyard", "castle", "church",
+    "temple", "ruins", "lighthouse", "bridge", "harbor", "canal", "old town", "city skyline", "highway", "train ride",
+    "train station", "subway", "airport", "airplane", "gas station", "hotel room", "library", "bookstore", "office", "classroom",
+    "aquarium", "zoo", "theater", "stadium", "golf", "tennis", "bowling", "ice skating", "skiing", "playground", "greenhouse",
+    "cemetery", "cave", "supermarket", "bakery", "ice cream", "fruit", "cake", "cooking", "wine", "casino", "arcade", "shops",
+    "backyard", "staircase", "art gallery",
 ]
 
 
-# tags that describe who is in a shot rather than where it was taken; fine as features, poor as names
+# tags that describe who is in a shot rather than where it was taken, which makes a poor name
 PEOPLE_TAGS = {"selfies", "group photo", "portraits", "friends laughing"}
 
 
-# A name has to pass two tests, because a wrong label is worse than none. On 300 random sub-dumps of the
-# demo set these settings name groups of 5+ photos right 84% of the time and wrong 8%; the rest get no
-# name. Taking the top z-score alone was wrong 17% of the time.
-TOP_FIT = 5  # the tag is among the 5 that fit the group best in absolute terms...
+# A name has to pass two tests, because a wrong label is worse than none. On 48 made-up trips of real photos,
+# 283 of 290 groups got a name that fits and 7 a wrong one. The kinds of places in those photos were known when
+# the list above was written, so a place that isn't on it will do worse.
+TOP_FIT = 2  # the tag is among the 2 that fit the group best in absolute terms...
 MIN_Z = 0.8  # ...and the group has clearly more of it than the rest of the dump
 SMALL_GROUP_Z = 2.4  # averages of few photos are noisy, so the bar rises as 2.4 / sqrt(count)
 
