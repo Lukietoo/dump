@@ -49,6 +49,8 @@ export default function DumpView() {
   const stage = ready ? display : "map"; // only the map can show photos that aren't sorted yet
   const alone = mine || layout?.uploaders.length === 1;
   const views = useMemo(() => VIEWS.filter((v) => v !== "uploader" || !alone), [alone]); // "who shot it" needs a second person
+  const nobody = !layout?.people.length, oneMoment = (layout?.moments.length ?? 0) < 2;
+  const tour = useMemo(() => views.filter((v) => !(v === "people" && nobody) && !(v === "time" && oneMoment)), [views, nobody, oneMoment]); // skips a view with one group
 
   useEffect(() => {
     if (nameInput.current) nameInput.current.value = localStorage.getItem("dump:name") ?? "";
@@ -120,12 +122,12 @@ export default function DumpView() {
     if (!playing || !ready) return;
     let k = 0;
     const t = setInterval(() => {
-      k = (k + 1) % (views.length + 1);
-      setDisplay(k < views.length ? "map" : "mosaic");
-      setSort(views[k] ?? "similarity");
+      k = (k + 1) % (tour.length + 1);
+      setDisplay(k < tour.length ? "map" : "mosaic");
+      setSort(tour[k] ?? "similarity");
     }, AUTOPLAY_MS);
     return () => clearInterval(t);
-  }, [playing, ready, views]);
+  }, [playing, ready, tour]);
 
   // on a phone the panel covers the photos, so it steps aside once something is picked
   const closeOnPhone = useCallback(() => setPanel((p) => (window.matchMedia("(min-width: 768px)").matches ? p : null)), []);

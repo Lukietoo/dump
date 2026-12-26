@@ -10,16 +10,17 @@ import { moments, tallTimeLayout, timeLayout } from "./timeline.ts";
 import type { PhotoIn, XY } from "./types.ts";
 
 const UNSURE = -1, NOBODY = -2; // people islands for "a face we can't place" and "no face at all"
-const MIN_SUBJECT = 6, MIN_MOMENTS = 3; // photos, and moments, of someone before we know their usual photo
+const MIN_SUBJECT = 6, MIN_MOMENTS = 3; // photos, and moments (or all of them, if there are fewer), of someone before we know their usual photo
 const COLOR_SHARE = 0.15; // how much the light counts in Look, next to 1 for what the photo shows
 const SAME_SHOT = 0.92; // CLIP similarity from which two photos are the same shot
 
 /** Each photo measured against the usual photo of the same subject, so what's left is where it was taken. */
 function minusSubject(rows: ArrayLike<number>[], subject: number[], moment: number[]): Float64Array[] {
   const m = mean(rows), out = rows.map((r) => Float64Array.from(r, (v, j) => v - m[j]));
+  const need = Math.min(MIN_MOMENTS, new Set(moment).size); // photos sent in a chat lose their date and are all one moment
   for (const s of new Set(subject)) {
     const idx = subject.flatMap((x, i) => (x === s ? [i] : []));
-    if (idx.length < MIN_SUBJECT || new Set(idx.map((i) => moment[i])).size < MIN_MOMENTS) continue;
+    if (idx.length < MIN_SUBJECT || new Set(idx.map((i) => moment[i])).size < need) continue;
     const usual = mean(idx.map((i) => out[i]));
     for (const i of idx) for (let j = 0; j < usual.length; j++) out[i][j] -= usual[j];
   }
@@ -78,7 +79,7 @@ export function sortDump(input: PhotoIn[], tags: Tag[], unreadable = 0): { layou
   // Look: places, their names, and which of them look alike
   const scene = sceneFeatures(photos, subject, moment);
   const region = regionClusters(scene);
-  const names = new Map<number, string>();
+  const names = new Map<number, string | null>();
   if (region.some((r) => r >= 0)) {
     const size = (r: number) => region.filter((x) => x === r).length;
     const ids = [...new Set(region)].sort((a, b) => size(b) - size(a) || a - b);
@@ -86,19 +87,21 @@ export function sortDump(input: PhotoIn[], tags: Tag[], unreadable = 0): { layou
     const given = tagger.all(groups), used = new Map<string, number>();
     ids.forEach((r, g) => {
       const name = given[g] ?? plainName(groups[g]);
-      const same = used.get(name);
-      if (same !== undefined) groups[g].forEach((i) => { region[i] = same; }); // two groups we can't tell apart in words are one to the reader
-      else { used.set(name, r); names.set(r, name); }
+      const same = name && used.get(name);
+      if (typeof same === "number") return groups[g].forEach((i) => { region[i] = same; }); // two groups we can't tell apart in words are one to the reader...
+      names.set(r, name);
+      if (name) used.set(name, r); // ...but not two groups we have no words for
     });
     inMoment.forEach((idx, m) => { // a moment too mixed to name goes by the place most of it shows
       const [r, count] = mostCommon(idx.map((i) => region[i])), name = names.get(r);
       if (!momentName[m] && inMoment.length > 1 && name && given.includes(name) && count >= idx.length / 2) momentName[m] = name;
     });
   }
-  function plainName(idx: number[]): string {
+  function plainName(idx: number[]): string | null {
+    if (idx.length < 3) return null; // "dinner faces" over a single face says less than the photo does
     const faces = idx.filter((i) => photos[i].faces.length).length >= 0.6 * idx.length;
     const [m, count] = mostCommon(idx.map((i) => moment[i])), from = count >= idx.length / 2 ? momentName[m] : null;
-    return faces ? (from ? `${from} faces` : "faces") : from ? `more ${from}` : "odds and ends";
+    return from && (faces ? `${from} faces` : `more ${from}`);
   }
 
   // where every photo goes in every view: once for a wide screen, once for a phone

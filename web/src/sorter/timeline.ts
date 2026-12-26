@@ -23,7 +23,9 @@ function bands(times: number[], ids: number[]): number[][] {
 /** One band per moment, top to bottom, labels on the left. */
 export function timeLayout(times: number[], ids: number[]): { pos: XY[]; cell: number } {
   if (!times.length) return { pos: [], cell: 1 };
-  const rows = bands(times, ids), cols = Math.min(30, Math.max(6, ...rows.map((b) => b.length)));
+  const rows = bands(times, ids);
+  const longest = rows.length > 1 ? Math.max(...rows.map((b) => b.length)) : Math.ceil(Math.sqrt(2 * times.length)); // one moment: a block, not a thin strip
+  const cols = Math.min(30, Math.max(6, longest));
   const pos = new Array<XY>(times.length);
   let y = 0;
   for (const b of rows) {

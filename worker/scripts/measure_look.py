@@ -1,7 +1,7 @@
 """How well does Look group real photos by place?
 
 Makes trips out of SUN397 (real photos, each labeled with the kind of place it shows): 8 places a trip,
-6 to 16 photos of each. Then it checks the groups against the labels.
+6 to 16 photos of each, and small sets with 2 to 4 of each. Then it checks the groups against the labels.
 
     pip install pyarrow
     python scripts/measure_look.py            # downloads about 1 GB the first time
@@ -66,20 +66,22 @@ def main() -> None:
     with ThreadPoolExecutor(4) as ex:
         records = [{"colors": c} for c in ex.map(dominant_colors, imgs)]
     tagger = tagger_for(embedder)
-    rng = np.random.default_rng(0)
-    scores = []
-    for t in range(TRIPS):
-        x = np.concatenate([rng.permutation(np.where(place == p)[0])[: rng.integers(6, 17)] for p in rng.choice(list(photos), 8, replace=False)])
-        moments = np.unique(place[x], return_inverse=True)[1].tolist()
-        groups = region_clusters(scene_features(emb[x], [records[i] for i in x], [NOBODY] * len(x), moments))
-        scores.append(adjusted_rand_score(place[x], groups))
-        if t < 3:
-            z, raw = tagger.zscores(emb[x]), tagger.affinity(emb[x])
-            ids = sorted(set(groups.tolist()))
-            for r, name in zip(ids, tagger.name_groups([(z[groups == r], raw[groups == r]) for r in ids])):
-                real, n = np.unique(place[x][groups == r], return_counts=True)
-                print(f"  trip {t + 1}: {str(name):22s} {', '.join(f'{k} {real[k_]}' for k_, k in sorted(enumerate(n), key=lambda q: -q[1])[:3])}")
-    print(f"{len(imgs)} photos of {len(photos)} places, {TRIPS} trips: adjusted Rand index {np.mean(scores):.2f} on average, {np.min(scores):.2f} at worst")
+    print(f"{len(imgs)} photos of {len(photos)} places")
+    for kind, fewest, most in (("trips", 6, 16), ("small sets", 2, 4)):
+        rng = np.random.default_rng(0)
+        scores = []
+        for t in range(TRIPS):
+            x = np.concatenate([rng.permutation(np.where(place == p)[0])[: rng.integers(fewest, most + 1)] for p in rng.choice(list(photos), 8, replace=False)])
+            moments = np.unique(place[x], return_inverse=True)[1].tolist()
+            groups = region_clusters(scene_features(emb[x], [records[i] for i in x], [NOBODY] * len(x), moments))
+            scores.append(adjusted_rand_score(place[x], groups))
+            if t < 3 and kind == "trips":
+                z, raw = tagger.zscores(emb[x]), tagger.affinity(emb[x])
+                ids = sorted(set(groups.tolist()))
+                for r, name in zip(ids, tagger.name_groups([(z[groups == r], raw[groups == r]) for r in ids])):
+                    real, n = np.unique(place[x][groups == r], return_counts=True)
+                    print(f"  trip {t + 1}: {str(name):22s} {', '.join(f'{k} {real[k_]}' for k_, k in sorted(enumerate(n), key=lambda q: -q[1])[:3])}")
+        print(f"{TRIPS} {kind}, {fewest} to {most} photos a place: adjusted Rand index {np.mean(scores):.2f} on average, {np.min(scores):.2f} at worst")
 
 
 if __name__ == "__main__":

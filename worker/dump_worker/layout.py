@@ -112,6 +112,9 @@ def thumb_spacing(n: int) -> float:
     return float(np.clip(1.6 / np.sqrt(max(n, 1)), 0.05, 0.24))
 
 
+SMALL_SET = 72  # photos below which the number of regions is read off the photos instead of a rule
+
+
 def region_clusters(feats: np.ndarray, k: int | None = None) -> np.ndarray:
     """Group photos into regions for the Look view. K-means on scene features (see pipeline)."""
     n = len(feats)
@@ -119,6 +122,13 @@ def region_clusters(feats: np.ndarray, k: int | None = None) -> np.ndarray:
         return np.full(n, -1)
     from sklearn.cluster import KMeans
 
+    if n < SMALL_SET and not k:
+        # 24 photos can be 2 places or 10, so no fixed rule fits: try each number of regions and
+        # keep the one whose photos sit closest to their own region compared with the next one over
+        from sklearn.metrics import silhouette_score
+
+        tries = [KMeans(n_clusters=j, n_init=10, random_state=0).fit_predict(feats) for j in range(2, min(14, n // 2) + 1)]
+        return max(tries, key=lambda labels: silhouette_score(feats, labels) if len(set(labels)) > 1 else -1.0)
     k = k or int(np.clip(round(np.sqrt(n / 2)), 2, 12))
     labels = KMeans(n_clusters=k, n_init=50, random_state=0).fit_predict(feats)
     # k-means on a fixed k tends to merge two real scenes into one oversized region.

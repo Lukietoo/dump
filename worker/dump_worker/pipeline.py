@@ -76,7 +76,8 @@ def _features(p: PhotoIn, pid: str, cache: Path, face_analyzer):
 
 
 MIN_SUBJECT = 6  # photos of someone before we know what "a usual photo of them" looks like...
-MIN_MOMENTS = 3  # ...and the moments they span: seen in one place only, their usual look is that place
+MIN_MOMENTS = 3  # ...and the moments they span (or all of them, if the dump has fewer): seen in one
+#                  place only, their usual look is that place
 
 
 def _minus_subject(x: np.ndarray, subject: list, moment_ids: list[int]) -> np.ndarray:
@@ -84,9 +85,10 @@ def _minus_subject(x: np.ndarray, subject: list, moment_ids: list[int]) -> np.nd
     left is what is special about this shot: where it was taken."""
     x = x - x.mean(0)
     who, when = np.array(subject), np.array(moment_ids)
+    need = min(MIN_MOMENTS, len(set(moment_ids)))  # photos sent in a chat lose their date and are all one moment
     for s in set(subject):
         m = who == s
-        if m.sum() >= MIN_SUBJECT and len(set(when[m])) >= MIN_MOMENTS:
+        if m.sum() >= MIN_SUBJECT and len(set(when[m])) >= need:
             x[m] -= x[m].mean(0)
     return x
 
@@ -128,14 +130,16 @@ def tagger_for(embedder):
     return embedder._tagger
 
 
-def _fallback_name(idx: np.ndarray, records: list[dict], moment_ids: list[int], moments_out: list[dict]) -> str:
-    """A name for a region whose setting is unclear: the moment most of it comes from, if there is one."""
+def _fallback_name(idx: np.ndarray, records: list[dict], moment_ids: list[int], moments_out: list[dict]) -> str | None:
+    """A name for a region whose setting is unclear: the moment most of it comes from, if that has a name."""
+    if len(idx) < 3:  # "dinner faces" over a single face says less than the photo does
+        return None
     faces = sum(1 for i in idx if records[i]["faces"]) >= 0.6 * len(idx)
     top, count = Counter(moment_ids[i] for i in idx).most_common(1)[0]
     moment = next(m["name"] for m in moments_out if m["id"] == top) if count >= len(idx) / 2 else None
-    if faces:
-        return f"{moment} faces" if moment else "faces"
-    return f"more {moment}" if moment else "odds and ends"
+    if not moment:
+        return None
+    return f"{moment} faces" if faces else f"more {moment}"
 
 
 def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=None, dup_threshold: float = 0.92,
@@ -233,7 +237,7 @@ def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=
     # ---- Look: scene features -> named regions -> separated islands ----------------------------
     scene = scene_features(emb, records, islands, moment_ids)
     region_ids = layout.region_clusters(scene)
-    names: dict[int, str] = {}
+    names: dict[int, str | None] = {}
     if (region_ids >= 0).any():
         rids = sorted(set(region_ids.tolist()), key=lambda r: -int((region_ids == r).sum()))
         given = tagger.name_groups([(z[region_ids == r], raw[region_ids == r]) for r in rids]) if tagger else [None] * len(rids)
@@ -241,12 +245,13 @@ def process(photos: list[PhotoIn], out_dir: str | Path, embedder, face_analyzer=
         for r, name in zip(rids, given):
             idx = np.where(region_ids == r)[0]
             name = name or _fallback_name(idx, records, moment_ids, moments_out)
-            if name in by_name:  # two groups we can't tell apart in words are one group to the reader
+            if name in by_name:  # two groups we can't tell apart in words are one group to the reader...
                 region_ids[idx] = by_name[name]
-            else:
+                continue
+            names[r] = name
+            if name:  # ...but not two groups we have no words for
                 by_name[name] = r
-                names[r] = name
-        places = {r for r, name in names.items() if name in given}
+        places = {r for r, name in names.items() if name and name in given}
         for m in moments_out:  # a moment too mixed to name goes by the place most of it shows
             r, count = Counter(region_ids[i] for i in range(len(records)) if moment_ids[i] == m["id"]).most_common(1)[0]
             if not m["name"] and len(moments_out) > 1 and r in places and count >= m["count"] / 2:

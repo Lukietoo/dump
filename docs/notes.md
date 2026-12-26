@@ -4,9 +4,9 @@ How the sorting works. Start with the [README](../README.md).
 
 Every photo lands on one live map, and the map re-sorts the same photos by:
 
-- **Look**: k-means on the CLIP vectors, plus a little color, and each group is an island named for what it has most of out of ~120 kinds of places ("beach", "string lights"). Each photo is compared with the usual photo of the same person, so a group is a place, not a face. UMAP decides which islands sit near each other. A group with no clear match gets a plainer name instead of a guess.
+- **Look**: k-means on the CLIP vectors, plus a little color, and each group is an island named for what it has most of out of ~120 kinds of places ("beach", "string lights"). Each photo is compared with the usual photo of the same person, so a group is a place, not a face. UMAP decides which islands sit near each other. A group with no clear match is named after its moment ("more beach"), or gets no name instead of a guess.
 - **People**: face detection (YuNet) + face embeddings (SFace), clustered into one island per person. Click a name to change it: it follows the face through later uploads. Faces that match nobody go to "not sure who".
-- **Time**: EXIF capture time, split into moments wherever there's a gap of 45+ minutes.
+- **Time**: EXIF capture time (or the file's own date if there is none), split into moments wherever there's a gap of 45+ minutes.
 - **Color**: dominant colors via k-means in LAB, sorted into one gradient.
 - **Who shot it**: one island per uploader, tinted.
 
@@ -25,6 +25,19 @@ Score: adjusted Rand index against the true places, where 1 is a perfect match a
 | Older AI demo dump, 192 photos | 0.68 | 0.77 |
 
 The old version scored color as high as content. That was tuned on AI photos, where every scene has its own palette, and it fell apart on real ones. The real photos have no recurring people in them, so photos of actual friends on an actual trip are still untested. Repeat the first row with `worker/scripts/measure_look.py`.
+
+Small sets and photos without dates had their own two bugs, fixed after that:
+
+| Photos | Before | Now |
+|---|---|---|
+| Real photos, 48 small sets with 2 to 4 of each of 8 places | 0.35 | 0.76 |
+| 170 demo photos with their dates removed | 0.07 | 0.96 |
+| Older 192 with their dates removed | 0.05 | 0.77 |
+
+- Groups without a clear name were all called "faces" and then joined, because groups with the same name are. Now they stay apart, without a name. Under 72 photos, the number of groups is the one that separates the photos best (silhouette score), as 24 photos can be 2 places or 10.
+- The usual photo of a person was only used if they were seen in 3 moments. Photos sent in a chat lose their date, so everything is one moment, and Look sorted by who was in the photo. Now it takes 3 moments, or all of them if there are fewer.
+
+Small sets that are mostly faces are still weak: random 24-photo samples of the two demo dumps score about 0.3 (0.2 before), because a few photos of someone don't show what is usual for them.
 
 ## Layout
 

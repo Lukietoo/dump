@@ -37,7 +37,7 @@ export function groupPhotos(layout: Layout, sort: View): Group[] {
   for (const p of layout.photos) {
     if (sort === "similarity") {
       const r = layout.regions.find((x) => x.id === p.region);
-      add(`r${p.region}`, r ? r.name : "Everything else", "", p);
+      add(`r${p.region}`, r ? r.name ?? "" : "Everything else", "", p);
     } else if (sort === "people") {
       const who = layout.people.find((x) => x.id === p.person);
       if (who) add(`p${who.id}`, who.name, "", p);
@@ -62,7 +62,7 @@ export function groupPhotos(layout: Layout, sort: View): Group[] {
   if (sort === "time") groups.sort((a, b) => byTime(a.photos[0], b.photos[0]));
   else if (sort === "color") groups.sort((a, b) => COLOR_ORDER.indexOf(a.title) - COLOR_ORDER.indexOf(b.title));
   else {
-    const last = (g: Group) => (g.key.startsWith("last-") ? Number(g.key.slice(5)) : 0);
+    const last = (g: Group) => (g.key.startsWith("last-") ? Number(g.key.slice(5)) : g.title ? 0 : 1); // groups without a name after those with one
     groups.sort((a, b) => last(a) - last(b) || b.photos.length - a.photos.length);
   }
   return groups;
