@@ -57,15 +57,17 @@ The first visit downloads about 23 MB, plus 16 MB more at the first search:
 
 `worker/scripts/export_web_models.py` makes the models. HEIC photos open directly in Safari. In other browsers a decoder (libheif, LGPL 3) is fetched the first time one shows up.
 
-How it compares with the worker, on the 170 demo photos unless noted:
+How it compares with the worker:
 
 | | Worker | Browser |
 |---|---|---|
-| People | 5 | the same 5, every photo placed the same |
-| Time | 9 moments | the same 9 |
-| Look, against the true places | 0.92 | 0.82 |
-| Look on 3 trips of real photos (SUN397, 89 to 97 photos each) | | 0.81 to 0.84 |
-| Search on 442 real photos, right in the top 10 | 96% | 94% |
+| People, 170 demo photos | 5 | the same 5, every photo placed the same |
+| People, older dump of 192 | 5 | 6: one friend split in two, nobody mixed up |
+| Time, both dumps | | the same moments |
+| Look, 170 demo photos | 0.96 | 0.86 |
+| Look, older dump of 192 | 0.77 | 0.82 |
+| Look, 3 trips of real photos (SUN397, 89 to 97 each) | | 0.81 to 0.84 |
+| Top 10 search results that were right, 442 real photos | 96% | 94% |
 
 500 real photos took 72 seconds in Chrome on a 4-core cloud machine with no GPU. It hasn't been timed on a phone.
 
