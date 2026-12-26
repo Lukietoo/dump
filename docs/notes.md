@@ -21,8 +21,8 @@ Score: adjusted Rand index against the true places, where 1 is a perfect match a
 | Photos | Before Dec 26 | Now |
 |---|---|---|
 | Real photos, 48 made-up trips of 8 places each (SUN397) | 0.32 | 0.82 |
-| AI demo dump, 170 photos | 0.64 | 0.89 |
-| Older AI demo dump, 192 photos | 0.70 | 0.84 |
+| AI demo dump, 170 photos | 0.76 | 0.96 |
+| Older AI demo dump, 192 photos | 0.68 | 0.77 |
 
 The old version scored color as high as content. That was tuned on AI photos, where every scene has its own palette, and it fell apart on real ones. The real photos have no recurring people in them, so photos of actual friends on an actual trip are still untested. Repeat the first row with `worker/scripts/measure_look.py`.
 
