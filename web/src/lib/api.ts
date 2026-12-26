@@ -1,5 +1,6 @@
 // Client for the FastAPI worker (worker/dump_worker/api.py). The hosted demo swaps in saved files, see demo.ts.
 import { DEMO, demoApi, FILES } from "./demo";
+import { largeOf, localApi, MINE, thumbOf } from "./local";
 
 export const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -28,6 +29,7 @@ export type Photo = {
 
 export type Layout = {
   version: number;
+  waiting?: boolean; // nothing is sorted yet: show the photos so far as a pile
   cells: Record<View, number>;
   cells_tall?: Record<View, number>;
   photos: Photo[];
@@ -53,8 +55,8 @@ async function json<T>(res: Response): Promise<T> {
 }
 
 const photos = (dump: string) => (DEMO ? FILES : `${API}/dumps/${dump}`);
-export const largeUrl = (dump: string, id: string) => `${photos(dump)}/large/${id}.jpg`;
-export const thumbUrl = (dump: string, id: string) => `${photos(dump)}/thumbs/${id}.jpg`;
+export const largeUrl = (dump: string, id: string) => dump === MINE ? largeOf(id) : `${photos(dump)}/large/${id}.jpg`;
+export const thumbUrl = (dump: string, id: string) => dump === MINE ? thumbOf(id) : `${photos(dump)}/thumbs/${id}.jpg`;
 
 export const carouselUrl = (dump: string, ids: string[]) => `${API}/dumps/${dump}/carousel.zip?ids=${ids.join(",")}`;
 
@@ -85,4 +87,9 @@ const live = {
   },
 };
 
-export const api: typeof live = DEMO ? { ...live, ...demoApi } : live;
+/** The hosted demo reads saved files, except for the dump a visitor makes from their own photos. */
+const hosted = Object.fromEntries((Object.keys(demoApi) as (keyof typeof demoApi)[]).map((call) => [
+  call, (dump: string, ...rest: unknown[]) => ((dump === MINE ? localApi : demoApi)[call] as (...args: unknown[]) => unknown)(dump, ...rest),
+])) as unknown as Pick<typeof live, keyof typeof demoApi>;
+
+export const api: typeof live = DEMO ? { ...live, ...hosted } : live;

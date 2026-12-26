@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # Build the hosted demo and push it to the gh-pages branch.
 # To change the photos, first run: python -m dump_worker export <sorted dump> web/public/demo --mosaic <photo id>
-# Without web/public/demo, the photos that are already online are used again.
+# To change the models: python scripts/export_web_models.py ../web/public/models (from worker/)
+# Without web/public/demo or web/public/models, the ones that are already online are used again.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-photos=web/public/demo
 git fetch -q origin gh-pages 2>/dev/null && live=$(git rev-parse FETCH_HEAD) || live=""
 
-if [ ! -f "$photos/layout.json" ]; then
-  [ -n "$live" ] || { echo "no photos: run the export first" >&2; exit 1; }
+for need in demo/layout.json models/clip-image.onnx; do
+  [ -f "web/public/$need" ] && continue
+  [ -n "$live" ] && git cat-file -e "$live:$need" 2>/dev/null || { echo "missing web/public/$need: run its export first" >&2; exit 1; }
   mkdir -p web/public
-  git archive "$live" demo | tar -x -C web/public
-fi
+  git archive "$live" "${need%%/*}" | tar -x -C web/public
+done
 (cd web && npm run build:demo)
 touch web/out/.nojekyll # or Pages would skip the _next folder
 

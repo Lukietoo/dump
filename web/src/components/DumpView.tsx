@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, VIEWS, type Layout, type MosaicPlan, type Photo, type Status, type View } from "@/lib/api";
 import { CODE_URL, DEMO } from "@/lib/demo";
 import { groupPhotos, mosaicTarget } from "@/lib/groups";
+import { addPhotos, MAX_PHOTOS, MINE, unreadFiles } from "@/lib/local";
 import Carousel from "./Carousel";
 import Gallery from "./Gallery";
 import Lightbox from "./Lightbox";
@@ -14,14 +15,15 @@ const PhotoMap = dynamic(() => import("./PhotoMap"), { ssr: false });
 type Display = "map" | "gallery" | "carousel" | "mosaic";
 const DISPLAYS: [Display, string][] = [["map", "Map"], ["gallery", "Gallery"], ["carousel", "Carousel"], ["mosaic", "Mosaic"]];
 const SORT_LABEL: Record<View, string> = { similarity: "Look", people: "People", time: "Time", color: "Color", uploader: "Who shot it" };
-const AUTOPLAY: [Display, View][] = [...VIEWS.map((v): [Display, View] => ["map", v]), ["mosaic", "similarity"]];
 const AUTOPLAY_MS = 5000;
 const UPLOAD_BATCH = 12; // photos per request, so a big camera roll shows progress and sorts as it arrives
 const MOSAIC_MIN = 10;
 const EMPTY = "Nothing here yet.";
 
 export default function DumpView() {
-  const { id = "demo" } = useParams<{ id?: string }>(); // the hosted demo lives at the front page
+  const { id: linked = "demo" } = useParams<{ id?: string }>(); // the hosted demo lives at the front page
+  const [mine, setMine] = useState(false); // on the hosted demo: looking at the visitor's own photos
+  const id = mine ? MINE : linked;
   const [layout, setLayout] = useState<Layout | null>(null);
   const [status, setStatus] = useState<Status>({ photos: 0, sorted: 0, processing: false, version: 0, error: null });
   const [link, setLink] = useState<"ok" | "missing" | "offline">("ok");
@@ -33,6 +35,7 @@ export default function DumpView() {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<Set<string> | null>(null);
   const [noAnswer, setNoAnswer] = useState(false);
+  const [looking, setLooking] = useState(false);
   const [open, setOpen] = useState<Photo | null>(null);
   const [sending, setSending] = useState<{ done: number; total: number } | null>(null);
   const [note, setNote] = useState("");
@@ -40,7 +43,10 @@ export default function DumpView() {
   const version = useRef(-1);
   const fileInput = useRef<HTMLInputElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
-  const ready = !!layout;
+  const ready = !!layout && !layout.waiting;
+  const stage = ready ? display : "map"; // only the map can show photos that aren't sorted yet
+  const alone = mine || layout?.uploaders.length === 1;
+  const views = useMemo(() => VIEWS.filter((v) => v !== "uploader" || !alone), [alone]); // "who shot it" needs a second person
 
   useEffect(() => {
     if (nameInput.current) nameInput.current.value = localStorage.getItem("dump:name") ?? "";
@@ -67,15 +73,15 @@ export default function DumpView() {
     let t: ReturnType<typeof setTimeout>;
     const tick = async () => {
       await refresh();
-      if (live) t = setTimeout(tick, 2000); // after the answer, so slow replies can't pile up or overtake
+      if (live) t = setTimeout(tick, mine ? 300 : 2000); // after the answer, so slow replies can't pile up or overtake
     };
     tick();
     window.addEventListener("focus", refresh); // coming back to the tab shows what friends added right away
     return () => { live = false; clearTimeout(t); window.removeEventListener("focus", refresh); };
-  }, [refresh]);
+  }, [refresh, mine]);
 
   useEffect(() => {
-    if (!layout || layout.photos.length < MOSAIC_MIN) return;
+    if (!layout || layout.waiting || layout.photos.length < MOSAIC_MIN) return;
     const target = mosaicTarget(layout);
     if (!target) return;
     let live = true;
@@ -90,12 +96,15 @@ export default function DumpView() {
     let live = true;
     const t = setTimeout(async () => {
       try {
+        setLooking(true);
         const res = await api.search(id, q);
         if (!live) return;
+        setLooking(false);
         setHits(new Set(res.map((r) => r.id)));
         setNoAnswer(false);
       } catch {
         if (!live) return;
+        setLooking(false);
         setHits(null);
         setNoAnswer(true);
       }
@@ -109,12 +118,12 @@ export default function DumpView() {
     if (!playing || !ready) return;
     let k = 0;
     const t = setInterval(() => {
-      k = (k + 1) % AUTOPLAY.length;
-      setDisplay(AUTOPLAY[k][0]);
-      setSort(AUTOPLAY[k][1]);
+      k = (k + 1) % (views.length + 1);
+      setDisplay(k < views.length ? "map" : "mosaic");
+      setSort(views[k] ?? "similarity");
     }, AUTOPLAY_MS);
     return () => clearInterval(t);
-  }, [playing, ready]);
+  }, [playing, ready, views]);
 
   // on a phone the panel covers the photos, so it steps aside once something is picked
   const closeOnPhone = useCallback(() => setPanel((p) => (window.matchMedia("(min-width: 768px)").matches ? p : null)), []);
@@ -137,10 +146,35 @@ export default function DumpView() {
     closeOnPhone();
   };
 
+  /** On the hosted demo, move between the saved dump and the visitor's own. */
+  const openDump = (own: boolean) => {
+    if (own === mine) return;
+    version.current = -1;
+    setMine(own);
+    setLayout(null);
+    setStatus({ photos: 0, sorted: 0, processing: false, version: 0, error: null });
+    setMosaic(null);
+    setQuery("");
+    setHits(null);
+    setNoAnswer(false);
+    setDisplay("map");
+    setSort("similarity");
+    setPlaying(own);
+  };
+
   const upload = async (list: FileList | null) => {
     const files = Array.from(list ?? []);
     if (fileInput.current) fileInput.current.value = ""; // so picking the same photos again still counts
     if (!files.length) return;
+    if (DEMO) {
+      setNote(files.length > MAX_PHOTOS ? `Taking the first ${MAX_PHOTOS}.` : "");
+      openDump(true);
+      closeOnPhone();
+      await addPhotos(files);
+      const heic = unreadFiles().some((f) => /\.hei[cf]$/i.test(f));
+      if (heic) setNote("This browser can't open HEIC photos. Safari can.");
+      return;
+    }
     const who = nameInput.current?.value.trim() || "you";
     localStorage.setItem("dump:name", who);
     setNote("");
@@ -197,17 +231,23 @@ export default function DumpView() {
   const unreadable = layout?.stats.unreadable ?? 0;
   const lines = [
     layout
-      ? `${count(layout.photos.length, "photo")}, ${count(layout.stats.people, "person", "people")}, ${layout.uploaders.length} ${DEMO ? "friends" : "of you"}`
+      ? [
+          count(layout.photos.length, "photo"),
+          ready && count(layout.stats.people, "person", "people"),
+          ready && !mine && `${layout.uploaders.length} ${DEMO ? "friends" : "of you"}`,
+        ].filter(Boolean).join(", ")
       : count(status.photos, "photo"),
     [...new Set(days)].join(" to "),
     !layout ? ""
       : link === "offline" ? "can't reach the worker, retrying…"
       : status.error ? "the last sort failed, add photos to retry"
+      : mine && status.processing ? (status.sorted < status.photos ? `reading ${status.sorted + 1} of ${status.photos}…` : "sorting…")
       : status.processing ? "sorting new photos…"
       : unreadable ? `${count(unreadable, "file")} couldn't be read` : "",
   ].filter(Boolean);
   const [title, text] =
-    link === "missing" ? ["No dump here.", "Check the link, or start a new one."]
+    mine ? (status.error ? ["That didn't work.", "Check your connection, then add your photos again."] : ["Getting ready…", "About 25 MB to download the first time."])
+    : link === "missing" ? ["No dump here.", "Check the link, or start a new one."]
     : link === "offline" ? ["Can't reach the worker.", "Trying again every few seconds."]
     : status.error ? ["Sorting failed.", "Add photos again to retry."]
     : status.photos || sending ? ["Sorting…", "The first photos show up in a few seconds."]
@@ -217,15 +257,19 @@ export default function DumpView() {
   const panelPos = panel === null ? "max-md:-translate-x-full max-md:invisible" : panel ? "" : "-translate-x-full invisible";
 
   return (
-    <main className="fixed inset-0 overflow-hidden bg-ink text-paper">
+    <main className="fixed inset-0 overflow-hidden bg-ink text-paper" onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault(); // or the browser would open the photo instead
+        if (!sending && !(mine && status.processing) && link !== "missing") upload(e.dataTransfer.files);
+      }}>
       {/* stage */}
       <div className={`absolute inset-y-0 right-0 transition-[left] duration-500 ease-out ${stageLeft}`}>
-        {(display === "map" || display === "mosaic") && (
-          <PhotoMap dump={id} layout={layout} view={display === "mosaic" ? "mosaic" : sort} highlight={shown} mosaic={mosaic} onPick={pick} onName={rename} />
+        {(stage === "map" || stage === "mosaic") && (
+          <PhotoMap key={id} dump={id} layout={layout} view={stage === "mosaic" ? "mosaic" : sort} highlight={shown} mosaic={mosaic} onPick={pick} onName={rename} />
         )}
-        {layout && display === "gallery" && <Gallery dump={id} layout={layout} sort={sort} only={shown} onOpen={show} />}
-        {layout && display === "carousel" && <Carousel dump={id} layout={layout} sort={sort} />}
-        {layout && display === "mosaic" && layout.photos.length < MOSAIC_MIN && (
+        {layout && stage === "gallery" && <Gallery dump={id} layout={layout} sort={sort} only={shown} onOpen={show} />}
+        {layout && stage === "carousel" && <Carousel dump={id} layout={layout} sort={sort} />}
+        {layout && stage === "mosaic" && layout.photos.length < MOSAIC_MIN && (
           <Message title="Not enough photos yet." text={`A mosaic needs at least ${MOSAIC_MIN}.`} />
         )}
         {!layout && <Message title={title} text={text} />}
@@ -264,14 +308,14 @@ export default function DumpView() {
           <div className="mt-7 [@media(max-height:720px)]:mt-4">
             <p className="mb-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-muted">Sort by</p>
             <div className="short:grid short:grid-cols-2">
-              {VIEWS.map((v) => (
+              {views.map((v) => (
                 <Item key={v} small active={sort === v} onClick={() => choose(display, v)}>{SORT_LABEL[v]}</Item>
               ))}
             </div>
           </div>
         )}
 
-        <input placeholder={DEMO ? "Try “pancakes”" : "Find a photo…"} aria-label="Find a photo" value={query}
+        <input placeholder={DEMO && !mine ? "Try “pancakes”" : "Find a photo…"} aria-label="Find a photo" value={query}
           onChange={(e) => {
             setPlaying(false);
             setQuery(e.target.value);
@@ -286,10 +330,11 @@ export default function DumpView() {
             closeOnPhone();
           }}
           className="mt-7 border-b [@media(max-height:720px)]:mt-4 border-line bg-transparent pb-1.5 text-sm max-md:text-base outline-none placeholder:text-muted focus:border-paper/50" />
+        {looking && !shown && <p className="mt-1.5 text-xs text-muted">Looking…</p>}
         {shown?.size === 0 && <p className="mt-1.5 text-xs text-muted">Nothing like that in here.</p>}
         {noAnswer && (
           <p className="mt-1.5 text-xs text-muted">
-            {DEMO ? "This demo only knows some words. Try sunset, tacos or red hair." : "Search isn't answering right now."}
+            {DEMO && !mine ? "This demo only knows some words. Try sunset, tacos or red hair." : "Search isn't answering right now."}
           </p>
         )}
 
@@ -300,10 +345,19 @@ export default function DumpView() {
             </button>
           )}
           {note && <p role="status" className="text-xs text-muted">{note}</p>}
+          <input ref={fileInput} type="file" accept="image/*,.heic,.heif" multiple hidden onChange={(e) => upload(e.target.files)} />
           {DEMO ? (
             <>
-              <p className="text-xs leading-relaxed text-muted">These photos are AI-generated. To sort your own, run it on your computer.</p>
-              <a href={CODE_URL} className="block w-full bg-paper py-2 text-center text-ink transition hover:opacity-85">Get the code</a>
+              <p className="text-xs leading-relaxed text-muted">
+                {mine ? "Your photos stay on this device and are gone when you close the page." : "These photos are AI-generated. Yours would stay on your device."}
+              </p>
+              <button onClick={() => fileInput.current?.click()} disabled={mine && status.processing}
+                className="w-full bg-paper py-2 text-ink transition hover:opacity-85 disabled:opacity-50">
+                {!mine ? "Sort your own photos" : status.processing ? "Sorting…" : "Add more photos"}
+              </button>
+              {mine
+                ? <button onClick={() => openDump(false)} className="block w-full text-left text-xs text-muted hover:text-paper">Back to the demo</button>
+                : <a href={CODE_URL} className="block text-xs text-muted hover:text-paper">Get the code</a>}
             </>
           ) : (
             <>
@@ -313,7 +367,6 @@ export default function DumpView() {
                 className="w-full bg-paper py-2 text-ink transition hover:opacity-85 disabled:opacity-50">
                 {sending ? `Uploading ${sending.done} of ${sending.total}…` : "Add photos"}
               </button>
-              <input ref={fileInput} type="file" accept="image/*,.heic,.heif" multiple hidden onChange={(e) => upload(e.target.files)} />
               <button onClick={copyLink} className="w-full text-left text-xs text-muted hover:text-paper">
                 {copied ? "Link copied" : "Copy invite link"}
               </button>
