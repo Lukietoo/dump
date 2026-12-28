@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, VIEWS, type Layout, type MosaicPlan, type Photo, type Status, type View } from "@/lib/api";
 import { CODE_URL, DEMO } from "@/lib/demo";
 import { groupPhotos, mosaicTarget } from "@/lib/groups";
+import { createDumpRefresher } from "@/lib/refresh";
 import { addPhotos, MAX_PHOTOS, MINE } from "@/lib/local";
 import Carousel from "./Carousel";
 import Gallery from "./Gallery";
@@ -42,7 +43,7 @@ export default function DumpView() {
   const [sending, setSending] = useState<{ done: number; total: number } | null>(null);
   const [note, setNote] = useState("");
   const [copied, setCopied] = useState(false);
-  const version = useRef(-1);
+  const [refresher] = useState(() => createDumpRefresher<Status, Layout>());
   const fileInput = useRef<HTMLInputElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const ready = !!layout && !layout.waiting;
@@ -57,22 +58,15 @@ export default function DumpView() {
   }, []);
 
   // poll; pull a fresh layout whenever the worker finishes a sort
-  const refresh = useCallback(async () => {
-    try {
-      const st = await api.status(id);
-      setStatus(st);
-      if (st.version > 0 && st.version !== version.current) {
-        const next = await api.layout(id);
-        version.current = st.version; // only once it's here, so a failed load is retried
-        setLayout(next);
-      }
-      setLink("ok");
-    } catch (e) {
-      setLink(e instanceof ApiError && e.status === 404 ? "missing" : "offline");
-    }
-  }, [id]);
+  const refresh = useCallback(() => refresher.refresh(id, api, {
+    status: setStatus,
+    layout: setLayout,
+    ok: () => setLink("ok"),
+    error: (e) => setLink(e instanceof ApiError && e.status === 404 ? "missing" : "offline"),
+  }), [id, refresher]);
 
   useEffect(() => {
+    refresher.activate(id);
     let live = true;
     let t: ReturnType<typeof setTimeout>;
     const tick = async () => {
@@ -81,8 +75,8 @@ export default function DumpView() {
     };
     tick();
     window.addEventListener("focus", refresh); // coming back to the tab shows what friends added right away
-    return () => { live = false; clearTimeout(t); window.removeEventListener("focus", refresh); };
-  }, [refresh, mine]);
+    return () => { refresher.invalidate(); live = false; clearTimeout(t); window.removeEventListener("focus", refresh); };
+  }, [refresh, mine, id, refresher]);
 
   useEffect(() => {
     if (!layout || layout.waiting || layout.photos.length < MOSAIC_MIN) return;
@@ -153,7 +147,8 @@ export default function DumpView() {
   /** On the hosted demo, move between the saved dump and the visitor's own. */
   const openDump = (own: boolean) => {
     if (own === mine) return;
-    version.current = -1;
+    // Stop old requests immediately, rather than waiting for effect cleanup after rendering.
+    refresher.invalidate();
     setMine(own);
     setNote("");
     setLayout(null);
