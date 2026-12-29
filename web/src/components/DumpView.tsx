@@ -4,7 +4,7 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, VIEWS, type Layout, type MosaicPlan, type Photo, type Status, type View } from "@/lib/api";
 import { CODE_URL, DEMO } from "@/lib/demo";
-import { groupPhotos, mosaicTarget } from "@/lib/groups";
+import { mosaicTarget, stepPhoto } from "@/lib/groups";
 import { createDumpRefresher } from "@/lib/refresh";
 import { searchView, type SearchResult } from "@/lib/search";
 import { addPhotos, MAX_PHOTOS, MINE } from "@/lib/local";
@@ -210,12 +210,7 @@ export default function DumpView() {
   const pick = useCallback((pid: string) => show(byId.get(pid) ?? null), [byId, show]);
   const step = useCallback((dir: 1 | -1) => {
     if (!layout) return;
-    const all = groupPhotos(layout, sort).flatMap((g) => g.photos); // the order on screen
-    setOpen((cur) => {
-      const list = cur && shown?.has(cur.id) ? all.filter((p) => shown.has(p.id)) : all; // within a search, stay in its matches
-      const k = list.findIndex((p) => p.id === cur?.id);
-      return k < 0 ? cur : list[(k + dir + list.length) % list.length];
-    });
+    setOpen((current) => stepPhoto(layout, sort, shown, current, dir));
   }, [layout, sort, shown]);
 
   const days = layout?.moments.length ? [layout.moments[0].start, layout.moments[layout.moments.length - 1].end].map((d, _, all) => fmtDay(d, all[0].slice(0, 4) !== all[1].slice(0, 4))) : [];
