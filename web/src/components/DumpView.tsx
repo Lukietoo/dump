@@ -6,6 +6,7 @@ import { api, ApiError, VIEWS, type Layout, type MosaicPlan, type Photo, type St
 import { CODE_URL, DEMO } from "@/lib/demo";
 import { groupPhotos, mosaicTarget } from "@/lib/groups";
 import { createDumpRefresher } from "@/lib/refresh";
+import { searchView, type SearchResult } from "@/lib/search";
 import { addPhotos, MAX_PHOTOS, MINE } from "@/lib/local";
 import Carousel from "./Carousel";
 import Gallery from "./Gallery";
@@ -36,9 +37,7 @@ export default function DumpView() {
   const [playing, setPlaying] = useState(true);
   const [mosaic, setMosaic] = useState<MosaicPlan | null>(null);
   const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<Set<string> | null>(null);
-  const [noAnswer, setNoAnswer] = useState(false);
-  const [looking, setLooking] = useState(false);
+  const [searchResult, setSearchResult] = useState<SearchResult | null>(null);
   const [open, setOpen] = useState<Photo | null>(null);
   const [sending, setSending] = useState<{ done: number; total: number } | null>(null);
   const [note, setNote] = useState("");
@@ -94,22 +93,17 @@ export default function DumpView() {
     let live = true;
     const t = setTimeout(async () => {
       try {
-        setLooking(true);
         const res = await api.search(id, q);
         if (!live) return;
-        setLooking(false);
-        setHits(new Set(res.map((r) => r.id)));
-        setNoAnswer(false);
+        setSearchResult({ dump: id, query: q, hits: new Set(res.map((r) => r.id)) });
       } catch {
         if (!live) return;
-        setLooking(false);
-        setHits(null);
-        setNoAnswer(true);
+        setSearchResult({ dump: id, query: q, hits: null });
       }
     }, 250);
     return () => { live = false; clearTimeout(t); };
   }, [id, query, layout]);
-  const shown = query.trim() ? hits : null;
+  const { shown, looking, noAnswer } = searchView(id, query, searchResult);
 
   // auto-play walks the map through every sort, then the mosaic; any choice by hand stops it
   useEffect(() => {
@@ -155,8 +149,7 @@ export default function DumpView() {
     setStatus({ photos: 0, sorted: 0, processing: false, version: 0, error: null });
     setMosaic(null);
     setQuery("");
-    setHits(null);
-    setNoAnswer(false);
+    setSearchResult(null);
     setDisplay("map");
     setSort("similarity");
     setPlaying(own);
@@ -327,11 +320,8 @@ export default function DumpView() {
         <input placeholder={DEMO && !mine ? "Try “pancakes”" : "Find a photo…"} aria-label="Find a photo" value={query}
           onChange={(e) => {
             setPlaying(false);
+            if (e.target.value.trim() !== query.trim()) setSearchResult(null);
             setQuery(e.target.value);
-            if (!e.target.value.trim()) {
-              setHits(null);
-              setNoAnswer(false);
-            }
           }}
           onKeyDown={(e) => {
             if (e.key !== "Enter") return;
@@ -339,7 +329,7 @@ export default function DumpView() {
             closeOnPhone();
           }}
           className="mt-7 border-b [@media(max-height:720px)]:mt-4 border-line bg-transparent pb-1.5 text-sm max-md:text-base outline-none placeholder:text-muted focus:border-paper/50" />
-        {looking && !shown && <p className="mt-1.5 text-xs text-muted">Looking…</p>}
+        {looking && layout && <p role="status" className="mt-1.5 text-xs text-muted">Looking…</p>}
         {shown?.size === 0 && <p className="mt-1.5 text-xs text-muted">Nothing like that in here.</p>}
         {noAnswer && (
           <p className="mt-1.5 text-xs text-muted">
