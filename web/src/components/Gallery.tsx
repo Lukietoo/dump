@@ -9,7 +9,7 @@ type Props = { dump: string; layout: Layout; sort: View; only: Set<string> | nul
 
 export default function Gallery({ dump, layout, sort, only, onOpen }: Props) {
   // a search keeps only its matches: this page scrolls, so dimming the rest would leave them out of sight
-  const groups = groupPhotos(only ? { ...layout, photos: layout.photos.filter((p) => only.has(p.id)) } : layout, sort);
+  const groups = groupPhotos(layout, sort, only);
   return (
     <div className="no-scrollbar absolute inset-0 overflow-y-auto px-6 pb-24 pt-20 md:px-12">
       <LayoutGroup>

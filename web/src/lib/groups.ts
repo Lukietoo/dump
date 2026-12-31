@@ -28,13 +28,15 @@ function colorBin(rgb: number[]): string {
 const byScore = (a: Photo, b: Photo) => Number(b.is_best) - Number(a.is_best) || b.score - a.score;
 const byTime = (a: Photo, b: Photo) => a.time.localeCompare(b.time);
 
-export function groupPhotos(layout: Layout, sort: View): Group[] {
+export function groupPhotos(layout: Layout, sort: View, only?: ReadonlySet<string> | null): Group[] {
   const bucket = new Map<string, Group>();
   const add = (key: string, title: string, note: string, p: Photo) => {
     if (!bucket.has(key)) bucket.set(key, { key, title, note, photos: [] });
     bucket.get(key)!.photos.push(p);
   };
   for (const p of layout.photos) {
+    // Section order depends on group sizes, so filtering after grouping changes the order.
+    if (only && !only.has(p.id)) continue;
     if (sort === "similarity") {
       const r = layout.regions.find((x) => x.id === p.region);
       add(`r${p.region}`, r ? r.name ?? "" : "Everything else", "", p);
@@ -66,6 +68,15 @@ export function groupPhotos(layout: Layout, sort: View): Group[] {
     groups.sort((a, b) => last(a) - last(b) || b.photos.length - a.photos.length);
   }
   return groups;
+}
+
+export function stepPhoto(layout: Layout, sort: View, hits: ReadonlySet<string> | null, current: Photo | null, dir: 1 | -1): Photo | null {
+  if (!current) return null;
+  // A dimmed photo can still be opened on the map. Only constrain a search hit.
+  const only = hits?.has(current.id) ? hits : null;
+  const photos = groupPhotos(layout, sort, only).flatMap((g) => g.photos);
+  const k = photos.findIndex((p) => p.id === current.id);
+  return k < 0 ? current : photos[(k + dir + photos.length) % photos.length];
 }
 
 /** A 10-slide carousel: the best shot from each group in turn, one per duplicate burst, in story order. */
