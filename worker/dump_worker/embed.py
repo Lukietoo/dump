@@ -1,8 +1,11 @@
-"""CLIP image and text embeddings (open_clip)."""
+"""CLIP image and text embeddings (open_clip).
+
+torch and open_clip are imported only when a ClipEmbedder is made, so `search`, the static
+export and the tests work without them (torch alone is several GB).
+"""
 from __future__ import annotations
 
 import numpy as np
-import torch
 from PIL import Image
 
 DEFAULT_MODEL = "ViT-B-32"
@@ -14,7 +17,9 @@ class ClipEmbedder:
 
     def __init__(self, model: str = DEFAULT_MODEL, pretrained: str = DEFAULT_PRETRAINED, device: str | None = None):
         import open_clip
+        import torch
 
+        self.torch = torch
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.model, _, self.preprocess = open_clip.create_model_and_transforms(
             model, pretrained=pretrained, device=self.device
@@ -22,22 +27,23 @@ class ClipEmbedder:
         self.model.eval()
         self.tokenizer = open_clip.get_tokenizer(model)
 
-    @torch.no_grad()
     def images(self, imgs: list[Image.Image], batch_size: int = 32) -> np.ndarray:
-        out = []
-        for i in range(0, len(imgs), batch_size):
-            batch = torch.stack([self.preprocess(im) for im in imgs[i : i + batch_size]]).to(self.device)
-            feats = self.model.encode_image(batch)
-            out.append(torch.nn.functional.normalize(feats, dim=-1).cpu().numpy())
+        torch, out = self.torch, []
+        with torch.no_grad():
+            for i in range(0, len(imgs), batch_size):
+                batch = torch.stack([self.preprocess(im) for im in imgs[i : i + batch_size]]).to(self.device)
+                feats = self.model.encode_image(batch)
+                out.append(torch.nn.functional.normalize(feats, dim=-1).cpu().numpy())
         if not out:
             return np.zeros((0, self.dim), np.float32)
         return np.concatenate(out).astype(np.float32)
 
-    @torch.no_grad()
     def text(self, query: str) -> np.ndarray:
-        tokens = self.tokenizer([query]).to(self.device)
-        feats = self.model.encode_text(tokens)
-        return torch.nn.functional.normalize(feats, dim=-1)[0].cpu().numpy().astype(np.float32)
+        torch = self.torch
+        with torch.no_grad():
+            tokens = self.tokenizer([query]).to(self.device)
+            feats = self.model.encode_text(tokens)
+            return torch.nn.functional.normalize(feats, dim=-1)[0].cpu().numpy().astype(np.float32)
 
     @property
     def dim(self) -> int:
